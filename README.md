@@ -39,6 +39,7 @@ uv run python scripts/flying_mirror_reflection.py --help
 
 ## Documentation
 
+- [Theoretical & Numerical Physics Formulation](docs/physics.md) — End-to-end mathematical derivation of incident LG beams, Lorentz trajectories, Liénard–Wiechert radiation, OAM diagnostics, total energy accounting, and flying-mirror benchmarks.
 - [Physics & Unit Conventions](docs/conventions.md) — Atomic units, $\mathbf{B}$-field and beam normalizations, Parseval spectral energy flux, OAM sign conventions, and analytical benchmarks.
 - [Codebase Architecture](docs/architecture.md) — Library modules, CLI scripts, JAX float64/sharding execution model, and run serialization.
 - [Agent Guidelines](AGENTS.md) — Concise repository guide for AI coding assistants (following the [AGENTS.md](https://agents.md/) specification).

@@ -42,5 +42,6 @@ Read [`docs/conventions.md`](docs/conventions.md) before touching any field, tra
 
 ## Documentation
 
+- [`docs/physics.md`](docs/physics.md) — Complete end-to-end theoretical and numerical formulation (beams, trajectories, Liénard–Wiechert fields, OAM, energy accounting, and thin-sheet mirror theory).
 - [`docs/conventions.md`](docs/conventions.md) — Units, field normalizations, OAM sign conventions, and analytical benchmarks.
 - [`docs/architecture.md`](docs/architecture.md) — Module layout, CLI scripts, and JAX sharding model.
