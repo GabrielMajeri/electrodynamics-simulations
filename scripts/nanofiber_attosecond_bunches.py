@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 from math import pi
+from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
 
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from rich import print
@@ -45,19 +45,18 @@ from electrodynamics.integrate import (
     parse_snapshot_schedule,
 )
 from electrodynamics.jax import initialize_jax
-from electrodynamics.plotting import (
-    plot_detector_radiation_and_oam,
-    plot_scattered_radiation_spectrum,
-    save_figure,
-    save_nanofiber_final_plots,
-    save_nanofiber_snapshot_plots,
-)
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import (
     get_polarization_by_name,
     resolve_circular_polarization,
 )
 from electrodynamics.pulse import CosineSquaredPulseParameters
-from electrodynamics.serialization import prepare_output_directory, save_json
+from electrodynamics.run_plots import plot_nanofiber_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
+)
 
 
 @jdc.jit
@@ -228,7 +227,10 @@ def main(
         typer.Option(help="Detector geometry: 'rect' (Cartesian) or 'disk' (polar)"),
     ] = "rect",
     detector_grid_size: Annotated[
-        int, typer.Option(help="Detector pixel grid resolution (grid_size x grid_size for 'rect')")
+        int,
+        typer.Option(
+            help="Detector pixel grid resolution (grid_size x grid_size for 'rect')"
+        ),
     ] = 32,
     detector_num_radial: Annotated[
         int, typer.Option(help="Number of radial rings for 'disk' detector")
@@ -277,12 +279,128 @@ def main(
             help="Overwrite last run directory instead of creating a timestamped run directory"
         ),
     ] = False,
+    run_tag: Annotated[
+        str,
+        typer.Option(help="Optional custom tag for the output directory under runs/"),
+    ] = "",
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     """Simulates attosecond electron bunch generation from a nanofiber target
     driven by an intense circularly polarized Laguerre-Gaussian (LG) laser pulse,
     replicating the scheme of Hu et al., Scientific Reports 8:7282 (2018),
     and evaluates coherent scattered radiation and orbital angular momentum (OAM) transfer.
     """
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    if polarization_type != "auto":
+        polarization, sigma = get_polarization_by_name(polarization_type)
+    else:
+        polarization, sigma = resolve_circular_polarization(
+            azimuthal_index, polarization_handedness
+        )
+    j_z = azimuthal_index + sigma
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "nanofiber_attosecond_bunches",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            overwrite_run_tag=f"jz_{j_z}",
+            run_tag=run_tag,
+        )
+        generated = plot_nanofiber_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
+
     run_datetime = datetime.now(UTC).astimezone()
     print(
         f"[bold green]Started nanofiber attosecond bunch simulation at {run_datetime}[/bold green]"
@@ -298,15 +416,6 @@ def main(
     waist_radius = waist_radius_lambda * laser_wavelength
     fiber_radius = fiber_radius_lambda * laser_wavelength
     fiber_length = fiber_length_lambda * laser_wavelength
-
-    if polarization_type != "auto":
-        polarization, sigma = get_polarization_by_name(polarization_type)
-    else:
-        polarization, sigma = resolve_circular_polarization(
-            azimuthal_index, polarization_handedness
-        )
-
-    j_z = azimuthal_index + sigma
     print(
         f"Beam mode: azimuthal index l = {azimuthal_index}, spin sigma = {sigma} => total angular momentum j_z = {j_z}"
     )
@@ -371,6 +480,7 @@ def main(
         run_datetime,
         overwrite=overwrite,
         overwrite_run_tag=f"jz_{j_z}",
+        run_tag=run_tag,
         timestamp_suffix=f"jz{j_z}",
     )
 
@@ -501,27 +611,23 @@ def main(
         f"[bold green]Simulation completed in {sim_end_time - sim_start_time:.2f} seconds![/bold green]"
     )
 
-    print("Generating bunch snapshot plots...")
-    save_nanofiber_snapshot_plots(
-        output_directory,
-        recorded_snapshots,
-        laser_wavelength,
-        fiber_radius,
-        fiber_length,
-        waist_radius,
-        j_z,
-    )
-
-    save_nanofiber_final_plots(
-        output_directory,
-        np.asarray(current_positions),
-        np.asarray(current_momenta),
-        all_lz_history,
-        laser_wavelength,
-        laser_period,
-        t_final_periods,
-        j_z,
-    )
+    np.save(output_directory / "final_positions.npy", np.asarray(current_positions))
+    np.save(output_directory / "final_momenta.npy", np.asarray(current_momenta))
+    if all_lz_history:
+        np.save(output_directory / "lz_history.npy", np.concatenate(all_lz_history))
+    if recorded_snapshots:
+        np.savez(
+            output_directory / "snapshots.npz",
+            times=np.array(
+                [snap.time for snap in recorded_snapshots], dtype=np.float64
+            ),
+            positions=np.stack(
+                [np.asarray(snap.positions) for snap in recorded_snapshots], axis=0
+            ),
+            momenta=np.stack(
+                [np.asarray(snap.momenta) for snap in recorded_snapshots], axis=0
+            ),
+        )
 
     if compute_radiation:
         print(
@@ -540,29 +646,7 @@ def main(
             f"Total electromagnetic radiated orbital angular momentum L_z^EM: {total_radiated_Lz:.6e} a.u."
         )
 
-        fig = plt.figure(dpi=200)
-        plot_detector_radiation_and_oam(
-            fig,
-            det_pos_2d,
-            det_E_2d,
-            dL_z,
-            laser_wavelength,
-            title=f"Detector radiation at $\\omega = {rad_freq / laser_frequency:.1f} \\omega_0$ ($l={azimuthal_index}, \\sigma={sigma} \\to j_z={j_z}$)",
-            area_weights=detector_grid.area_weights_2d,
-            detector_parameters=det_params,
-        )
-        save_figure(
-            fig, output_directory / "detector_radiation_and_oam", formats=("png", "pdf")
-        )
-
         spec_E_np = np.asarray(current_spectrum_E)
-        fig = plt.figure(dpi=200)
-        plot_scattered_radiation_spectrum(fig, rad_freq, frequencies_np, spec_E_np)
-        save_figure(
-            fig,
-            output_directory / "scattered_radiation_spectrum",
-            formats=("pdf", "png"),
-        )
 
         np.save(output_directory / "detector_positions.npy", det_pos_2d)
         np.save(
@@ -589,6 +673,9 @@ def main(
             "polarization_sigma": sigma,
         }
         save_json(output_directory / "radiation_summary.json", radiation_summary)
+
+    print("Generating bunch and detector plots...")
+    plot_nanofiber_run(output_directory, output_dir=plot_output_dir, style=plot_style)
 
     print(
         f"[bold green]All results and figures saved to: '{output_directory}'[/bold green]"

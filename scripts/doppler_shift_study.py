@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 from math import pi
+from pathlib import Path
 from time import perf_counter
 from typing import Annotated
 
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from rich import print
@@ -29,10 +29,15 @@ from electrodynamics.initial_conditions import (
 )
 from electrodynamics.integrate import integration_step_rk4
 from electrodynamics.jax import initialize_jax, iterate_sharded_particle_batches
-from electrodynamics.plotting import plot_scattered_radiation_spectrum, save_figure
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import Polarizations
 from electrodynamics.pulse import PulseWithFlatPeakParameters
-from electrodynamics.serialization import prepare_output_directory, save_json
+from electrodynamics.run_plots import plot_doppler_shift_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
+)
 
 type PulseParameters = PulseWithFlatPeakParameters
 
@@ -265,12 +270,119 @@ def main(
             help="Use exact paraxial derivatives for longitudinal EM fields (`E_z`, `B_z`) instead of envelope-only approximation."
         ),
     ] = True,
+    run_tag: Annotated[
+        str,
+        typer.Option(help="Optional custom tag for the output directory under runs/"),
+    ] = "",
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     """Simulates a Laguerre-Gauss laser pulse hitting a bunch of electrons moving at relativistic speeds.
     The scattered radiation is Doppler-shifted to much higher frequencies.
 
     We measure the frequency spectrum of the scattered radiation at a fixed point on the detector.
     """
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "doppler_shift",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            run_tag=run_tag,
+        )
+        generated = plot_doppler_shift_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
+
     run_datetime = datetime.now(UTC).astimezone()
     print(f"Started run at {run_datetime}")
 
@@ -350,7 +462,7 @@ def main(
     )
 
     output_directory = prepare_output_directory(
-        "doppler_shift", run_datetime, overwrite=overwrite
+        "doppler_shift", run_datetime, overwrite=overwrite, run_tag=run_tag
     )
 
     print("Saving run configuration")
@@ -360,6 +472,7 @@ def main(
         "laser_parameters": laser_parameters,
         "pulse_parameters": pulse_parameters,
         "electrons_initial_gamma": gamma,
+        "central_frequency_au": central_frequency,
         "time_start": integration_start_time,
         "time_end": integration_end_time,
         "time_end_in_multiples_of_tau_0": f"{integration_end_time / tau_0} * tau_0",
@@ -391,15 +504,16 @@ def main(
     end_time = perf_counter()
     print(f"Took {end_time - start_time} seconds")
 
-    print("Plotting scattered electric field spectrum")
-    fig = plt.figure(dpi=200)
-    plot_scattered_radiation_spectrum(
-        fig,
-        central_frequency,
-        result.frequencies,
+    np.save(output_directory / "spectrum_frequencies.npy", result.frequencies)
+    np.save(
+        output_directory / "spectrum_electric_field.npy",
         np.asarray(result.scattered_electric_field_spectrum),
     )
-    save_figure(fig, output_directory / "electric_field_spectrum", formats=("pdf",))
+
+    print("Plotting scattered electric field spectrum")
+    plot_doppler_shift_run(
+        output_directory, output_dir=plot_output_dir, style=plot_style
+    )
 
 
 if __name__ == "__main__":

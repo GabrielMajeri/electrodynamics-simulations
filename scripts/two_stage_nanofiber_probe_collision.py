@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 from math import pi
+from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
 
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from rich import print
@@ -50,13 +50,7 @@ from electrodynamics.integrate import (
     parse_snapshot_schedule,
 )
 from electrodynamics.jax import initialize_jax
-from electrodynamics.plotting import (
-    plot_detector_radiation_and_oam,
-    plot_scattered_radiation_spectrum,
-    save_figure,
-    save_nanofiber_final_plots,
-    save_nanofiber_snapshot_plots,
-)
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import (
     get_polarization_by_name,
     resolve_circular_polarization,
@@ -65,7 +59,12 @@ from electrodynamics.pulse import (
     CosineSquaredPulseParameters,
     GaussianPulseParameters,
 )
-from electrodynamics.serialization import prepare_output_directory, save_json
+from electrodynamics.run_plots import plot_two_stage_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
+)
 
 
 @jdc.jit
@@ -307,7 +306,10 @@ def main(
         typer.Option(help="Detector geometry: 'rect' (Cartesian) or 'disk' (polar)"),
     ] = "rect",
     detector_grid_size: Annotated[
-        int, typer.Option(help="Detector pixel grid resolution (grid_size x grid_size for 'rect')")
+        int,
+        typer.Option(
+            help="Detector pixel grid resolution (grid_size x grid_size for 'rect')"
+        ),
     ] = 32,
     detector_num_radial: Annotated[
         int, typer.Option(help="Number of radial rings for 'disk' detector")
@@ -338,12 +340,125 @@ def main(
             help="Overwrite last run directory instead of creating a timestamped run directory"
         ),
     ] = False,
+    run_tag: Annotated[
+        str,
+        typer.Option(help="Optional custom tag for the output directory under runs/"),
+    ] = "",
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     """Simulates the two-stage all-optical coherent high-frequency (X-ray / gamma-ray) source:
     Stage 1: Intense co-propagating LG laser pulse drives helical attosecond bunches from a nanofiber.
     Stage 2: Counter-propagating probe laser pulse collides head-on with relativistic bunches,
              generating Doppler-upshifted (omega ~ 4 * gamma^2 * omega_0) coherent vortex radiation.
     """
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    drive_pol, sigma = resolve_circular_polarization(
+        azimuthal_index, polarization_handedness
+    )
+    j_z = azimuthal_index + sigma
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "two_stage_probe_collision",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            overwrite_run_tag=f"jz_{j_z}",
+            run_tag=run_tag,
+        )
+        generated = plot_two_stage_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
+
     run_datetime = datetime.now(UTC).astimezone()
     print(
         f"[bold green]Starting Two-Stage Nanofiber Bunching + Probe Collision Simulation at {run_datetime}[/bold green]"
@@ -359,12 +474,6 @@ def main(
     waist_drive = waist_radius_lambda * laser_wavelength
     fiber_radius = fiber_radius_lambda * laser_wavelength
     fiber_length = fiber_length_lambda * laser_wavelength
-
-    drive_pol, sigma = resolve_circular_polarization(
-        azimuthal_index, polarization_handedness
-    )
-
-    j_z = azimuthal_index + sigma
     print(
         f"Drive beam mode: l = {azimuthal_index}, sigma = {sigma} => total angular momentum j_z = {j_z}"
     )
@@ -497,11 +606,18 @@ def main(
         run_datetime,
         overwrite=overwrite,
         overwrite_run_tag=f"jz_{j_z}",
+        run_tag=run_tag,
         timestamp_suffix=f"jz{j_z}",
     )
 
     configuration = {
         "drive_laser_a_0": a_0,
+        "laser_parameters": drive_laser,
+        "laser_wavelength": laser_wavelength,
+        "laser_period": laser_period,
+        "waist_radius_lambda": waist_radius_lambda,
+        "fiber_radius_lambda": fiber_radius_lambda,
+        "fiber_length_lambda": fiber_length_lambda,
         "azimuthal_index": azimuthal_index,
         "j_z": j_z,
         "polarization_handedness": polarization_handedness,
@@ -593,27 +709,23 @@ def main(
         f"[bold green]Two-stage simulation completed in {sim_end - sim_start:.2f} seconds![/bold green]"
     )
 
-    print("Generating bunch snapshot plots...")
-    save_nanofiber_snapshot_plots(
-        output_directory,
-        recorded_snapshots,
-        laser_wavelength,
-        fiber_radius,
-        fiber_length,
-        waist_drive,
-        j_z,
-    )
-
-    save_nanofiber_final_plots(
-        output_directory,
-        np.asarray(current_positions),
-        np.asarray(current_momenta),
-        all_lz_history,
-        laser_wavelength,
-        laser_period,
-        t_final_periods,
-        j_z,
-    )
+    np.save(output_directory / "final_positions.npy", np.asarray(current_positions))
+    np.save(output_directory / "final_momenta.npy", np.asarray(current_momenta))
+    if all_lz_history:
+        np.save(output_directory / "lz_history.npy", np.concatenate(all_lz_history))
+    if recorded_snapshots:
+        np.savez(
+            output_directory / "snapshots.npz",
+            times=np.array(
+                [snap.time for snap in recorded_snapshots], dtype=np.float64
+            ),
+            positions=np.stack(
+                [np.asarray(snap.positions) for snap in recorded_snapshots], axis=0
+            ),
+            momenta=np.stack(
+                [np.asarray(snap.momenta) for snap in recorded_snapshots], axis=0
+            ),
+        )
 
     if compute_radiation:
         print(
@@ -624,38 +736,16 @@ def main(
         det_E_2d = det_params.reshape_to_grid(np.asarray(current_detector_E))
         det_B_2d = det_params.reshape_to_grid(np.asarray(current_detector_B))
 
-        dL_z = compute_detector_oam_spectral_density(detector_grid, det_E_2d, omega_high)
+        dL_z = compute_detector_oam_spectral_density(
+            detector_grid, det_E_2d, omega_high
+        )
         total_radiated_Lz = integrate_detector_oam_spectral_density(
             det_pos_2d, dL_z, area_weights=detector_grid.area_weights_2d
         )
         print(f"Total high-frequency radiated OAM L_z^EM: {total_radiated_Lz:.6e} a.u.")
         print(f"Max radiation |E_det|: {np.max(np.linalg.norm(det_E_2d, axis=-1)):.6e}")
 
-        fig = plt.figure(dpi=200)
-        plot_detector_radiation_and_oam(
-            fig,
-            det_pos_2d,
-            det_E_2d,
-            dL_z,
-            laser_wavelength,
-            title=f"X-ray radiation at $\\hbar\\omega = {photon_energy_high_kev:.2f}\\text{{ keV}}$ ($j_z = {j_z}$)",
-            area_weights=detector_grid.area_weights_2d,
-            detector_parameters=det_params,
-        )
-        save_figure(
-            fig,
-            output_directory / "high_freq_detector_radiation_and_oam",
-            formats=("png", "pdf"),
-        )
-
         spec_E_np = np.asarray(current_spectrum_E)
-        fig = plt.figure(dpi=200)
-        plot_scattered_radiation_spectrum(fig, omega_high, frequencies_np, spec_E_np)
-        save_figure(
-            fig,
-            output_directory / "high_freq_radiation_spectrum",
-            formats=("pdf", "png"),
-        )
 
         np.save(output_directory / "detector_positions.npy", det_pos_2d)
         np.save(
@@ -686,6 +776,9 @@ def main(
             "collision_z_lambda": collision_z_lambda,
         }
         save_json(output_directory / "two_stage_summary.json", summary)
+
+    print("Generating bunch and detector plots...")
+    plot_two_stage_run(output_directory, output_dir=plot_output_dir, style=plot_style)
 
 
 if __name__ == "__main__":

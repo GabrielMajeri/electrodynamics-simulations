@@ -1,12 +1,12 @@
 from datetime import UTC, datetime
 from math import cos, pi, radians, sin, sqrt
+from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
 
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from jax.sharding import PartitionSpec as P
@@ -15,7 +15,6 @@ from rich import print
 from electrodynamics.angular_momentum import (
     compute_detector_oam_spectral_density,
     compute_oam_per_photon,
-    compute_particle_angular_momentum_z,
     integrate_detector_oam_spectral_density,
 )
 from electrodynamics.beams import LaguerreGaussBeamParameters
@@ -56,18 +55,15 @@ from electrodynamics.initial_conditions import (
 )
 from electrodynamics.integrate import integration_step_rk4_lab_time
 from electrodynamics.jax import initialize_jax, iterate_sharded_particle_batches
-from electrodynamics.plotting import (
-    plot_angular_momentum_distribution,
-    plot_detector_radiation_and_oam,
-    plot_experimental_setup,
-    plot_final_momentum_distribution,
-    plot_scattered_radiation_spectrum,
-    save_detector_field_component_plots,
-    save_figure,
-)
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import get_polarization_by_name
 from electrodynamics.pulse import CosineSquaredPulseParameters
-from electrodynamics.serialization import prepare_output_directory, save_json
+from electrodynamics.run_plots import plot_flying_mirror_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
+)
 
 c = SPEED_OF_LIGHT
 m_e = ELECTRON_MASS
@@ -564,7 +560,10 @@ def main(
         typer.Option(help="Detector geometry: 'rect' (Cartesian) or 'disk' (polar)"),
     ] = "rect",
     detector_grid_size: Annotated[
-        int, typer.Option(help="Detector resolution (grid_size x grid_size pixels for 'rect')")
+        int,
+        typer.Option(
+            help="Detector resolution (grid_size x grid_size pixels for 'rect')"
+        ),
     ] = 64,
     detector_num_radial: Annotated[
         int, typer.Option(help="Number of radial rings for 'disk' detector")
@@ -631,12 +630,116 @@ def main(
             help="Overwrite latest run directory instead of creating a timestamped directory"
         ),
     ] = False,
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     """Reproduces the reflection of a Laguerre-Gaussian (LG) vortex laser beam from a
     relativistic flying mirror (a thin sheet of relativistic electrons), following
     Chen et al., Scientific Reports 12:12524 (2022), and computes the coherently
     scattered radiation field and orbital angular momentum on a far-field detector.
     """
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "flying_mirror",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            overwrite_run_tag=f"theta_{round(incidence_angle_deg)}deg_latest",
+            run_tag=run_tag,
+        )
+        generated = plot_flying_mirror_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
+
     run_datetime = datetime.now(UTC).astimezone()
     print(
         f"[bold green]Started flying mirror reflection study at {run_datetime}[/bold green]"
@@ -852,17 +955,6 @@ def main(
     }
     save_json(output_directory / "configuration.json", configuration)
 
-    print("Plotting experimental setup")
-    fig = plt.figure(figsize=(8, 5), dpi=300)
-    plot_experimental_setup(
-        fig,
-        np.asarray(initial_positions),
-        np.asarray(initial_momenta),
-        detector_parameters,
-        np.asarray(detector_positions_flat),
-    )
-    save_figure(fig, output_directory / "experimental_setup")
-
     start_wall = perf_counter()
     result = simulate_flying_mirror(
         initial_positions_jnp,
@@ -884,43 +976,11 @@ def main(
     duration = perf_counter() - start_wall
     print(f"[bold green]Simulation completed in {duration:.2f} seconds![/bold green]")
 
-    fig = plt.figure(dpi=200)
-    plot_final_momentum_distribution(
-        fig,
-        np.asarray(initial_positions[:, 1:4]),
-        waist_radius,
-        np.asarray(result.final_momenta[:, 3]),
-    )
-    save_figure(fig, output_directory / "final_momenta")
-
-    fig = plt.figure(dpi=200)
-    angular_momenta = compute_particle_angular_momentum_z(
-        result.final_positions, result.final_momenta
-    )
-    plot_angular_momentum_distribution(
-        fig,
-        np.asarray(initial_positions[:, 1:4]),
-        waist_radius,
-        np.asarray(angular_momenta),
-    )
-    save_figure(fig, output_directory / "final_angular_momenta")
-
     spec_E_np = np.asarray(result.scattered_electric_field_spectrum)
     spec_norms = np.linalg.vector_norm(spec_E_np, axis=-1)
     peak_freq_idx = int(np.argmax(spec_norms))
     simulated_peak_frequency = float(result.frequencies[peak_freq_idx])
     simulated_wavelength_um = 0.8 * (laser_frequency / simulated_peak_frequency)
-
-    fig = plt.figure(dpi=200)
-    plot_scattered_radiation_spectrum(
-        fig,
-        reflected_frequency,
-        result.frequencies,
-        spec_E_np,
-    )
-    save_figure(
-        fig, output_directory / "electric_field_spectrum", formats=("pdf", "png")
-    )
 
     det_E_lab_2d = detector_parameters.reshape_to_grid(
         np.asarray(result.detector_electric_field)
@@ -962,7 +1022,10 @@ def main(
     peak_coherent_intensity = float(np.max(coherent_intensity_2d))
     total_detector_area = float(np.sum(detector_area_weights))
     mean_incoherent_intensity = (
-        float(np.sum(incoherent_intensity_2d * detector_area_weights) / total_detector_area)
+        float(
+            np.sum(incoherent_intensity_2d * detector_area_weights)
+            / total_detector_area
+        )
         if total_detector_area > 0.0
         else float(np.mean(incoherent_intensity_2d))
     )
@@ -982,39 +1045,12 @@ def main(
         f"(OAM per photon: lab L_z = {oam_per_photon_lab:+.4f}, beam-axis = {oam_per_photon_beam:+.4f})"
     )
 
-    reflected_wavenumber = (2 * pi) / reflected_wavelength
-    if photon_energy_ev >= 100.0:
-        energy_label = f"\\hbar\\omega_1={photon_energy_ev / 1000.0:.2f}\\,\\mathrm{{keV}}, \\lambda_1={reflected_wavelength_nm:.2f}\\,\\mathrm{{nm}}"
-    else:
-        energy_label = f"\\lambda_1={reflected_wavelength_um:.3f}\\,\\mu\\mathrm{{m}}"
-    fig = plt.figure(dpi=200)
-    plot_detector_radiation_and_oam(
-        fig,
-        detector_local_coords_2d,
-        det_E_local,
-        dL_z,
-        laser_wavelength,
-        title=(
-            f"Flying Mirror Reflected Vortex Beam ($\\gamma={gamma:.2f}, \\theta_{{\\mathrm{{in}}}}={incidence_angle_deg:.0f}^\\circ \\to "
-            f"{energy_label}$)"
-        ),
-        wave_number=reflected_wavenumber,
-        area_weights=detector_area_weights,
-        detector_parameters=detector_parameters,
+    np.save(output_directory / "initial_positions.npy", np.asarray(initial_positions))
+    np.save(output_directory / "initial_momenta.npy", np.asarray(initial_momenta))
+    np.save(
+        output_directory / "final_positions.npy", np.asarray(result.final_positions)
     )
-    save_figure(
-        fig, output_directory / "detector_radiation_and_oam", formats=("pdf", "png")
-    )
-
-    save_detector_field_component_plots(
-        output_directory,
-        det_E_local,
-        detector_parameters,
-        waist_radius,
-        formats=("pdf", "png"),
-        local_coords_2d=detector_local_coords_2d,
-    )
-
+    np.save(output_directory / "final_momenta.npy", np.asarray(result.final_momenta))
     np.save(output_directory / "detector_local_coords.npy", detector_local_coords_2d)
     np.save(output_directory / "detector_area_weights.npy", detector_area_weights)
     np.save(output_directory / "detector_electric_field.npy", det_E_local)
@@ -1022,6 +1058,10 @@ def main(
     np.save(output_directory / "detector_dL_z.npy", dL_z)
     np.save(output_directory / "spectrum_frequencies.npy", result.frequencies)
     np.save(output_directory / "spectrum_electric_field.npy", spec_E_np)
+
+    plot_flying_mirror_run(
+        output_directory, output_dir=plot_output_dir, style=plot_style
+    )
 
     detector_spectral_energy = compute_detector_spectral_energy(
         det_E_local,
@@ -1074,7 +1114,9 @@ def main(
         detector_energy_au = factorized_energy.total_energy_au
         energy_method = "factorized-bandwidth"
 
-    incident_energy_au = compute_incident_beam_energy(laser_parameters, pulse_parameters)
+    incident_energy_au = compute_incident_beam_energy(
+        laser_parameters, pulse_parameters
+    )
     intercepted_incident_energy_au = compute_incident_beam_energy(
         laser_parameters,
         pulse_parameters,

@@ -1,18 +1,18 @@
 from datetime import UTC, datetime
 from math import pi
+from pathlib import Path
 from time import perf_counter
 from typing import Annotated, Literal
 
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from jax.sharding import PartitionSpec as P
 from rich import print
 
-from electrodynamics.angular_momentum import compute_particle_angular_momentum_z
+from electrodynamics.angular_momentum import compute_detector_oam_spectral_density
 from electrodynamics.beams import LaguerreGaussBeamParameters
 from electrodynamics.constants import (
     DEFAULT_LASER_FREQUENCY,
@@ -59,17 +59,15 @@ from electrodynamics.initial_conditions import (
 )
 from electrodynamics.integrate import integration_step_rk4
 from electrodynamics.jax import initialize_jax, iterate_sharded_particle_batches
-from electrodynamics.plotting import (
-    plot_angular_momentum_distribution,
-    plot_experimental_setup,
-    plot_final_momentum_distribution,
-    plot_scattered_radiation_spectrum,
-    save_detector_field_component_plots,
-    save_figure,
-)
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import Polarizations
 from electrodynamics.pulse import PulseWithFlatPeakParameters
-from electrodynamics.serialization import prepare_output_directory, save_json
+from electrodynamics.run_plots import plot_oam_transfer_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
+)
 
 type PulseParameters = PulseWithFlatPeakParameters
 
@@ -546,12 +544,119 @@ def main(
             help="Overwrite last run instead of creating a new directory, indexed with the timestamp of the current run."
         ),
     ] = False,
+    run_tag: Annotated[
+        str,
+        typer.Option(help="Optional custom tag for the output directory under runs/"),
+    ] = "",
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     """Simulates a Laguerre-Gauss laser pulse hitting a bunch of electrons moving at relativistic speeds.
     The scattered radiation is Doppler-shifted to much higher frequencies.
 
     We compute the spectrum of the integrated radiation received on a rectangular detector positioned far-away from the particles.
     """
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "oam_transfer",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            run_tag=run_tag,
+        )
+        generated = plot_oam_transfer_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
+
     run_datetime = datetime.now(UTC).astimezone()
     print(f"Started run at {run_datetime}")
 
@@ -689,16 +794,18 @@ def main(
     )
 
     output_directory = prepare_output_directory(
-        "oam_transfer", run_datetime, overwrite=overwrite
+        "oam_transfer", run_datetime, overwrite=overwrite, run_tag=run_tag
     )
 
     print("Saving run configuration")
     configuration = {
+        "a_0": a_0,
         "laser_parameters": laser_parameters,
         "pulse_parameters": pulse_parameters,
         "num_electrons": num_electrons,
         "target_type": target_type,
         "electrons_initial_gamma": gamma,
+        "central_frequency_au": central_frequency,
         "time_start": integration_start_time,
         "time_end": integration_end_time,
         "time_end_in_multiples_of_tau_0": f"{integration_end_time / tau_0} * tau_0",
@@ -714,17 +821,6 @@ def main(
         / laser_wavelength,
     }
     save_json(output_directory / "configuration.json", configuration)
-
-    print("Plotting experimental setup")
-    fig = plt.figure(figsize=(8, 5), dpi=300)
-    plot_experimental_setup(
-        fig,
-        np.asarray(initial_positions),
-        np.asarray(initial_momenta),
-        detector_parameters,
-        np.asarray(detector_positions),
-    )
-    save_figure(fig, output_directory / "experimental_setup", formats=("pdf",))
 
     print("Starting simulation")
     start_time = perf_counter()
@@ -750,58 +846,39 @@ def main(
     end_time = perf_counter()
     print(f"Took {end_time - start_time} seconds")
 
-    print("Plotting results")
-
-    fig = plt.figure(dpi=200)
-    plot_final_momentum_distribution(
-        fig,
-        np.asarray(initial_positions[:, 1:4]),
-        waist_radius,
-        np.asarray(result.final_momenta[:, 3]),
-    )
-    save_figure(fig, output_directory / "final_momenta")
-
-    fig = plt.figure(dpi=200)
-    angular_momenta = compute_particle_angular_momentum_z(
-        result.final_positions, result.final_momenta
-    )
-    plot_angular_momentum_distribution(
-        fig,
-        np.asarray(initial_positions[:, 1:4]),
-        waist_radius,
-        np.asarray(angular_momenta),
-    )
-    save_figure(fig, output_directory / "final_angular_momenta")
-
-    fig = plt.figure(dpi=200)
-    plot_scattered_radiation_spectrum(
-        fig,
-        central_frequency,
-        result.frequencies,
-        np.asarray(result.scattered_electric_field_spectrum),
-    )
-    save_figure(fig, output_directory / "electric_field_spectrum", formats=("pdf",))
-
     detector_electric_field = detector_parameters.reshape_to_grid(
         np.asarray(result.detector_electric_field)
     )
     detector_magnetic_field = detector_parameters.reshape_to_grid(
         np.asarray(result.detector_magnetic_field)
     )
-    save_detector_field_component_plots(
-        output_directory,
-        detector_electric_field,
-        detector_parameters,
-        waist_radius,
-        formats=("pdf",),
-        local_coords_2d=detector_grid.local_coords_2d,
+    spec_E_np = np.asarray(result.scattered_electric_field_spectrum)
+    dL_z = compute_detector_oam_spectral_density(
+        detector_grid, detector_electric_field, central_frequency
     )
 
+    np.save(output_directory / "initial_positions.npy", np.asarray(initial_positions))
+    np.save(output_directory / "initial_momenta.npy", np.asarray(initial_momenta))
+    np.save(
+        output_directory / "final_positions.npy", np.asarray(result.final_positions)
+    )
+    np.save(output_directory / "final_momenta.npy", np.asarray(result.final_momenta))
+    np.save(output_directory / "spectrum_frequencies.npy", result.frequencies)
+    np.save(output_directory / "spectrum_electric_field.npy", spec_E_np)
+    np.save(
+        output_directory / "detector_local_coords.npy", detector_grid.local_coords_2d
+    )
     np.save(
         output_directory / "detector_area_weights.npy", detector_grid.area_weights_2d
     )
+    np.save(output_directory / "detector_electric_field.npy", detector_electric_field)
+    np.save(output_directory / "detector_magnetic_field.npy", detector_magnetic_field)
+    np.save(output_directory / "detector_dL_z.npy", dL_z)
 
-    spec_E_np = np.asarray(result.scattered_electric_field_spectrum)
+    print("Plotting results")
+    plot_oam_transfer_run(
+        output_directory, output_dir=plot_output_dir, style=plot_style
+    )
     detector_spectral_energy = compute_detector_spectral_energy(
         detector_electric_field,
         detector_magnetic_field,
@@ -856,7 +933,9 @@ def main(
         energy_method = "factorized-bandwidth"
 
     aperture_radius = fiber_radius if target_type == "nanofiber" else disk_radius
-    incident_energy_au = compute_incident_beam_energy(laser_parameters, pulse_parameters)
+    incident_energy_au = compute_incident_beam_energy(
+        laser_parameters, pulse_parameters
+    )
     intercepted_incident_energy_au = compute_incident_beam_energy(
         laser_parameters, pulse_parameters, aperture_radius=aperture_radius
     )

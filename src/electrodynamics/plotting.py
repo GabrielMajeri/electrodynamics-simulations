@@ -1,15 +1,19 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
+from math import cos, sin
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.colorbar import Colorbar
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle, FancyArrowPatch
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 
 from electrodynamics.angular_momentum import (
+    compute_oam_tilt_angle_chen,
     compute_particle_angular_momentum_z,
     integrate_detector_oam_spectral_density,
 )
@@ -25,6 +29,129 @@ if TYPE_CHECKING:
     from electrodynamics.integrate import SnapshotData
 
 
+@dataclass(frozen=True)
+class PlotStyle:
+    "Configuration controlling optional chrome and output formats on generated figures."
+
+    show_titles: bool = True
+    show_axis_labels: bool = True
+    show_colorbar: bool = True
+    show_grid: bool = True
+    show_legend: bool = True
+    show_ticks: bool = True
+    formats: tuple[str, ...] = ("pdf",)
+
+
+def parse_plot_formats(formats: str) -> tuple[str, ...]:
+    "Parses a comma-separated list of Matplotlib output extensions (e.g. `'pdf,png'`)."
+    parsed = tuple(
+        cleaned
+        for ext in formats.split(",")
+        if (cleaned := ext.strip().lstrip(".").lower())
+    )
+    if not parsed:
+        raise ValueError(
+            "At least one plot output format must be specified (e.g. 'pdf' or 'pdf,png')."
+        )
+    return parsed
+
+
+def build_plot_style(
+    titles: bool = True,
+    axis_labels: bool = True,
+    colorbar: bool = True,
+    grid: bool = True,
+    legend: bool = True,
+    ticks: bool = True,
+    formats: str | Sequence[str] = "pdf",
+) -> PlotStyle:
+    "Constructs a `PlotStyle` from CLI/API options."
+    resolved_formats = (
+        parse_plot_formats(formats)
+        if isinstance(formats, str)
+        else tuple(
+            cleaned for ext in formats if (cleaned := ext.strip().lstrip(".").lower())
+        )
+    )
+    if not resolved_formats:
+        raise ValueError("At least one plot output format must be specified.")
+    return PlotStyle(
+        show_titles=titles,
+        show_axis_labels=axis_labels,
+        show_colorbar=colorbar,
+        show_grid=grid,
+        show_legend=legend,
+        show_ticks=ticks,
+        formats=resolved_formats,
+    )
+
+
+def _resolve_style(style: PlotStyle | None) -> PlotStyle:
+    return PlotStyle() if style is None else style
+
+
+def _apply_titles(
+    fig: Figure,
+    ax: Axes | None,
+    style: PlotStyle,
+    *,
+    title: str | None = None,
+    suptitle: str | None = None,
+    title_kwargs: dict[str, Any] | None = None,
+    suptitle_kwargs: dict[str, Any] | None = None,
+) -> None:
+    if not style.show_titles:
+        return
+    if suptitle:
+        fig.suptitle(suptitle, **(suptitle_kwargs or {}))
+    if ax is not None and title:
+        ax.set_title(title, **(title_kwargs or {}))
+
+
+def _apply_axis_chrome(
+    ax: Axes,
+    style: PlotStyle,
+    *,
+    xlabel: str | None = None,
+    ylabel: str | None = None,
+    zlabel: str | None = None,
+    grid: bool = False,
+    grid_kwargs: dict[str, Any] | None = None,
+    legend: bool = False,
+    legend_kwargs: dict[str, Any] | None = None,
+) -> None:
+    if style.show_axis_labels:
+        if xlabel is not None:
+            ax.set_xlabel(xlabel)
+        if ylabel is not None:
+            ax.set_ylabel(ylabel)
+        if zlabel is not None and isinstance(ax, Axes3D):
+            ax.set_zlabel(zlabel)
+
+    if grid and style.show_grid:
+        ax.grid(True, **(grid_kwargs or {}))
+
+    if legend and style.show_legend:
+        ax.legend(**(legend_kwargs or {}))
+
+    if not style.show_ticks:
+        ax.set_xticks([])
+        ax.set_yticks([])
+        if isinstance(ax, Axes3D):
+            ax.set_zticks([])  # pyright: ignore[reportCallIssue]
+
+
+def _maybe_colorbar(
+    fig: Figure, mappable: Any, style: PlotStyle, **kwargs: Any
+) -> Colorbar | None:
+    if not style.show_colorbar:
+        return None
+    cbar_kwargs = dict(kwargs)
+    if not style.show_axis_labels and "label" in cbar_kwargs:
+        cbar_kwargs["label"] = ""
+    return fig.colorbar(mappable, **cbar_kwargs)
+
+
 def save_figure(
     fig: Figure,
     stem: Path,
@@ -33,7 +160,7 @@ def save_figure(
 ) -> None:
     "Saves `fig` to `{stem}.{ext}` for each extension in `formats` and optionally closes it."
     for ext in formats:
-        fig.savefig(stem.with_suffix(f".{ext}"))
+        fig.savefig(Path(f"{stem}.{ext}"))
     if close:
         plt.close(fig)
 
@@ -54,22 +181,33 @@ class Arrow3D(FancyArrowPatch):
         return np.min(zs)
 
 
-def plot_particle_positions(fig: Figure, positions: np.ndarray) -> None:
-    ax = fig.add_subplot(1, 2, 1, projection="3d")
+def plot_particle_positions(
+    fig: Figure,
+    positions: np.ndarray,
+    style: PlotStyle | None = None,
+) -> None:
+    resolved_style = _resolve_style(style)
+    ax1 = fig.add_subplot(1, 2, 1, projection="3d")
+    ax1.scatter(positions[:, 0], positions[:, 1], positions[:, 2], s=3)  # pyright: ignore[reportArgumentType]
+    _apply_axis_chrome(
+        ax1,
+        resolved_style,
+        xlabel="$x$",
+        ylabel="$y$",
+        zlabel="$z$",
+        grid=False,
+    )
 
-    ax.set_xlabel("$x$")
-    ax.set_ylabel("$y$")
-    ax.set_zlabel("$z$")
-    ax.scatter(positions[:, 0], positions[:, 1], positions[:, 2], s=3)  # pyright: ignore[reportArgumentType]
-
-    ax = fig.add_subplot(1, 2, 2)
-
-    ax.set_xlabel("$x$")
-    ax.set_ylabel("$y$")
-    ax.scatter(positions[:, 0], positions[:, 1], s=3)
-    ax.set_aspect(1.0)
-
-    ax.grid()
+    ax2 = fig.add_subplot(1, 2, 2)
+    ax2.scatter(positions[:, 0], positions[:, 1], s=3)
+    ax2.set_aspect(1.0)
+    _apply_axis_chrome(
+        ax2,
+        resolved_style,
+        xlabel="$x$",
+        ylabel="$y$",
+        grid=True,
+    )
 
 
 def plot_experimental_setup(
@@ -78,7 +216,9 @@ def plot_experimental_setup(
     momenta: np.ndarray,
     detector_parameters: AnyDetectorParameters,
     detector_positions: np.ndarray,
+    style: PlotStyle | None = None,
 ) -> None:
+    resolved_style = _resolve_style(style)
     assert len(positions) == len(momenta), (
         "Positions and momenta arrays should correspond to the same number of particles"
     )
@@ -101,14 +241,14 @@ def plot_experimental_setup(
     if momenta.shape[-1] == 4:
         momenta = momenta[:, 1:4]
 
-    fig.suptitle("Experimental setup")
+    _apply_titles(fig, None, resolved_style, suptitle="Experimental setup")
 
-    ax = fig.add_subplot(1, 2, 1, projection="3d")
-    ax.set_title("Initial positions and momenta")
+    ax1 = fig.add_subplot(1, 2, 1, projection="3d")
+    _apply_titles(fig, ax1, resolved_style, title="Initial positions and momenta")
 
-    ax.scatter3D(positions[:, 0], positions[:, 1], positions[:, 2], s=3)  # pyright: ignore[reportArgumentType]
+    ax1.scatter3D(positions[:, 0], positions[:, 1], positions[:, 2], s=3)  # pyright: ignore[reportArgumentType]
 
-    ax.quiver(
+    ax1.quiver(
         positions[:, 0],
         positions[:, 1],
         positions[:, 2],
@@ -120,11 +260,12 @@ def plot_experimental_setup(
         normalize=True,
         color="orange",
     )
+    _apply_axis_chrome(ax1, resolved_style, grid=False)
 
-    ax = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
-    ax.set_title("Detector, laser beam and particles")
+    ax2 = fig.add_subplot(1, 2, 2, projection="3d", computed_zorder=False)
+    _apply_titles(fig, ax2, resolved_style, title="Detector, laser beam and particles")
 
-    ax.scatter3D(
+    ax2.scatter3D(
         positions[:, 0],
         positions[:, 1],
         positions[:, 2],  # pyright: ignore[reportArgumentType]
@@ -136,7 +277,7 @@ def plot_experimental_setup(
     if isinstance(detector_parameters, DiskDetectorParameters):
         detector_grid = np.concatenate([detector_grid, detector_grid[:, :1, :]], axis=1)
 
-    ax.plot_surface(
+    ax2.plot_surface(
         detector_grid[:, :, 0],
         detector_grid[:, :, 1],
         detector_grid[:, :, 2],
@@ -158,7 +299,8 @@ def plot_experimental_setup(
         mutation_scale=10,
         zorder=5,
     )
-    ax.add_artist(laser_beam_direction_arrow)
+    ax2.add_artist(laser_beam_direction_arrow)
+    _apply_axis_chrome(ax2, resolved_style, grid=False)
 
 
 def _plot_normalized_transverse_distribution(
@@ -168,11 +310,13 @@ def _plot_normalized_transverse_distribution(
     values: np.ndarray,
     title: str,
     with_title: bool = True,
+    style: PlotStyle | None = None,
 ) -> None:
+    resolved_style = _resolve_style(style)
     ax = fig.add_subplot()
 
     if with_title:
-        ax.set_title(title)
+        _apply_titles(fig, ax, resolved_style, title=title)
 
     max_abs = np.abs(values).max()
     if max_abs > 0:
@@ -196,12 +340,16 @@ def _plot_normalized_transverse_distribution(
         rasterized=True,
     )
 
-    fig.colorbar(p)
+    _maybe_colorbar(fig, p, resolved_style, ax=ax)
 
-    ax.set_xlabel("$x/w_0$")
-    ax.set_ylabel("$y/w_0$")
     ax.set_aspect(1)
-    ax.grid()
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="$x/w_0$",
+        ylabel="$y/w_0$",
+        grid=True,
+    )
     fig.tight_layout()
 
 
@@ -211,6 +359,7 @@ def plot_final_momentum_distribution(
     waist_radius: float,
     momenta: np.ndarray,
     with_title: bool = True,
+    style: PlotStyle | None = None,
 ) -> None:
     _plot_normalized_transverse_distribution(
         fig,
@@ -219,6 +368,7 @@ def plot_final_momentum_distribution(
         momenta,
         title="Normalized $z$ momentum distribution",
         with_title=with_title,
+        style=style,
     )
 
 
@@ -228,6 +378,7 @@ def plot_angular_momentum_distribution(
     waist_radius: float,
     momenta: np.ndarray,
     with_title: bool = True,
+    style: PlotStyle | None = None,
 ) -> None:
     _plot_normalized_transverse_distribution(
         fig,
@@ -236,6 +387,7 @@ def plot_angular_momentum_distribution(
         momenta,
         title="Normalized angular momentum distribution",
         with_title=with_title,
+        style=style,
     )
 
 
@@ -244,7 +396,9 @@ def plot_scattered_radiation_spectrum(
     central_frequency: float,
     frequencies: np.ndarray,
     spectrum: np.ndarray,
+    style: PlotStyle | None = None,
 ) -> None:
+    resolved_style = _resolve_style(style)
     axes = fig.subplots(2, 2)
 
     values = (
@@ -263,10 +417,14 @@ def plot_scattered_radiation_spectrum(
 
         ax.plot(frequencies, values[index])
         ax.axvline(central_frequency, linestyle="--", color="orange")
-        ax.set_xlabel("Frequency $\\omega$")
-        ax.set_ylabel("Amplitude")
-        ax.set_title(f"${labels[index]}$")
-        ax.grid()
+        _apply_titles(fig, ax, resolved_style, title=f"${labels[index]}$")
+        _apply_axis_chrome(
+            ax,
+            resolved_style,
+            xlabel="Frequency $\\omega$",
+            ylabel="Amplitude",
+            grid=True,
+        )
 
     fig.tight_layout()
 
@@ -278,10 +436,12 @@ def plot_microbunching_spatial_distribution(
     fiber_radius: float,
     fiber_length: float,
     title: str = "Electron bunch spatial distribution",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots the spatial distribution of electrons showing periodic microbunching
     along the laser propagation axis (z) and radial confinement (r).
     """
+    resolved_style = _resolve_style(style)
     if positions.shape[-1] == 4:
         x, y, z = positions[:, 1], positions[:, 2], positions[:, 3]
     else:
@@ -293,10 +453,10 @@ def plot_microbunching_spatial_distribution(
 
     fig.set_size_inches(10, 4.5)
     axes = fig.subplots(1, 2)
-    fig.suptitle(title)
+    _apply_titles(fig, None, resolved_style, suptitle=title)
 
     ax0: Axes = axes[0]
-    ax0.set_title("Electron positions $(z, r)$")
+    _apply_titles(fig, ax0, resolved_style, title="Electron positions $(z, r)$")
     fiber_z = [
         0,
         fiber_length / laser_wavelength,
@@ -313,19 +473,28 @@ def plot_microbunching_spatial_distribution(
     ]
     ax0.plot(fiber_z, fiber_r, color="green", linestyle="--", label="Nanofiber outline")
     ax0.scatter(z_norm, r_norm, s=4, alpha=0.6, color="red", label="Electrons")
-    ax0.set_xlabel("$z / \\lambda_0$")
-    ax0.set_ylabel("$r / \\lambda_0$")
-    ax0.grid(True)
-    ax0.legend(loc="upper right")
+    _apply_axis_chrome(
+        ax0,
+        resolved_style,
+        xlabel="$z / \\lambda_0$",
+        ylabel="$r / \\lambda_0$",
+        grid=True,
+        legend=True,
+        legend_kwargs={"loc": "upper right"},
+    )
 
     ax1: Axes = axes[1]
-    ax1.set_title("Longitudinal density $dN/dz$")
+    _apply_titles(fig, ax1, resolved_style, title="Longitudinal density $dN/dz$")
     z_min, z_max = z_norm.min(), z_norm.max()
     num_bins = max(30, int((z_max - z_min) * 15)) if z_max > z_min else 50
     ax1.hist(z_norm, bins=num_bins, color="royalblue", edgecolor="black", alpha=0.7)
-    ax1.set_xlabel("$z / \\lambda_0$")
-    ax1.set_ylabel("Electron count")
-    ax1.grid(True)
+    _apply_axis_chrome(
+        ax1,
+        resolved_style,
+        xlabel="$z / \\lambda_0$",
+        ylabel="Electron count",
+        grid=True,
+    )
 
     fig.tight_layout()
 
@@ -336,13 +505,15 @@ def plot_bunch_phase_space(
     momenta: np.ndarray,
     laser_wavelength: float,
     title: str = "Longitudinal phase space $(z, p_z)$",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots longitudinal phase-space (z, p_z) showing electron phase-locking."""
+    resolved_style = _resolve_style(style)
     z = positions[:, 3] if positions.shape[-1] == 4 else positions[:, 2]
     pz = momenta[:, 3] if momenta.shape[-1] == 4 else momenta[:, 2]
 
     ax = fig.add_subplot()
-    fig.suptitle(title)
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
 
     scatter = ax.scatter(
         z / laser_wavelength,
@@ -352,11 +523,17 @@ def plot_bunch_phase_space(
         cmap="plasma",
         alpha=0.7,
     )
-    fig.colorbar(scatter, label="Relativistic factor $\\gamma$")
+    _maybe_colorbar(
+        fig, scatter, resolved_style, ax=ax, label="Relativistic factor $\\gamma$"
+    )
 
-    ax.set_xlabel("$z / \\lambda_0$")
-    ax.set_ylabel("$p_z / (m_e c)$")
-    ax.grid(True)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="$z / \\lambda_0$",
+        ylabel="$p_z / (m_e c)$",
+        grid=True,
+    )
     fig.tight_layout()
 
 
@@ -366,13 +543,15 @@ def plot_transverse_bunch_profile(
     laser_wavelength: float,
     waist_radius: float,
     title: str = "Transverse electron distribution",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots transverse distribution (x, y) showing doughnut / disk profile."""
+    resolved_style = _resolve_style(style)
     x = positions[:, 1] if positions.shape[-1] == 4 else positions[:, 0]
     y = positions[:, 2] if positions.shape[-1] == 4 else positions[:, 1]
 
     ax = fig.add_subplot()
-    fig.suptitle(title)
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
 
     r_norm = np.hypot(x, y) / laser_wavelength
     scatter = ax.scatter(
@@ -383,7 +562,7 @@ def plot_transverse_bunch_profile(
         cmap="coolwarm",
         alpha=0.7,
     )
-    fig.colorbar(scatter, label="$r / \\lambda_0$")
+    _maybe_colorbar(fig, scatter, resolved_style, ax=ax, label="$r / \\lambda_0$")
 
     waist_circle = Circle(
         (0, 0),
@@ -395,11 +574,15 @@ def plot_transverse_bunch_profile(
     )
     ax.add_patch(waist_circle)
 
-    ax.set_xlabel("$x / \\lambda_0$")
-    ax.set_ylabel("$y / \\lambda_0$")
     ax.set_aspect("equal")
-    ax.grid(True)
-    ax.legend()
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="$x / \\lambda_0$",
+        ylabel="$y / \\lambda_0$",
+        grid=True,
+        legend=True,
+    )
     fig.tight_layout()
 
 
@@ -407,13 +590,15 @@ def plot_energy_spectrum(
     fig: Figure,
     momenta: np.ndarray,
     title: str = "Electron kinetic energy spectrum",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots kinetic energy spectrum in MeV."""
+    resolved_style = _resolve_style(style)
     gamma = momenta[:, 0] / SPEED_OF_LIGHT
     kinetic_energy_mev = (gamma - 1.0) * ELECTRON_REST_ENERGY_MEV
 
     ax = fig.add_subplot()
-    fig.suptitle(title)
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
 
     num_bins = min(80, max(20, len(momenta) // 20))
     ax.hist(
@@ -423,9 +608,13 @@ def plot_energy_spectrum(
         edgecolor="black",
         alpha=0.75,
     )
-    ax.set_xlabel("Kinetic energy $\\mathcal{E}_k$ [MeV]")
-    ax.set_ylabel("Electron count $dN / d\\mathcal{E}_k$")
-    ax.grid(True)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Kinetic energy $\\mathcal{E}_k$ [MeV]",
+        ylabel="Electron count $dN / d\\mathcal{E}_k$",
+        grid=True,
+    )
     fig.tight_layout()
 
 
@@ -435,8 +624,10 @@ def plot_transverse_velocity_vortex(
     momenta: np.ndarray,
     laser_wavelength: float,
     title: str = "Transverse velocity field $(v_x, v_y)$",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots transverse velocity field showing beam angular momentum (vortex rotation)."""
+    resolved_style = _resolve_style(style)
     x = positions[:, 1] if positions.shape[-1] == 4 else positions[:, 0]
     y = positions[:, 2] if positions.shape[-1] == 4 else positions[:, 1]
     px = momenta[:, 1]
@@ -447,7 +638,7 @@ def plot_transverse_velocity_vortex(
     vy = (py / gamma) / SPEED_OF_LIGHT
 
     ax = fig.add_subplot()
-    fig.suptitle(title)
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
 
     n = len(x)
     if n > 512:
@@ -466,7 +657,7 @@ def plot_transverse_velocity_vortex(
         s=6,
         alpha=0.5,
     )
-    fig.colorbar(scatter, label="$L_z$ [a.u.]")
+    _maybe_colorbar(fig, scatter, resolved_style, ax=ax, label="$L_z$ [a.u.]")
 
     ax.quiver(
         x_sub / laser_wavelength,
@@ -479,10 +670,14 @@ def plot_transverse_velocity_vortex(
         alpha=0.8,
     )
 
-    ax.set_xlabel("$x / \\lambda_0$")
-    ax.set_ylabel("$y / \\lambda_0$")
     ax.set_aspect("equal")
-    ax.grid(True)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="$x / \\lambda_0$",
+        ylabel="$y / \\lambda_0$",
+        grid=True,
+    )
     fig.tight_layout()
 
 
@@ -492,15 +687,21 @@ def plot_beam_angular_momentum_evolution(
     total_bam: np.ndarray,
     laser_period: float,
     title: str = "Beam angular momentum evolution",
+    style: PlotStyle | None = None,
 ) -> None:
     """Plots evolution of total BAM L_z vs time (in laser periods)."""
+    resolved_style = _resolve_style(style)
     ax = fig.add_subplot()
-    fig.suptitle(title)
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
 
     ax.plot(timestamps / laser_period, total_bam, color="purple", lw=2)
-    ax.set_xlabel("Time $t / T_0$")
-    ax.set_ylabel("Total BAM $\\mathcal{L}_z$ [a.u.]")
-    ax.grid(True)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Time $t / T_0$",
+        ylabel="Total BAM $\\mathcal{L}_z$ [a.u.]",
+        grid=True,
+    )
     fig.tight_layout()
 
 
@@ -643,30 +844,15 @@ def plot_detector_scalar_panel(
     return image
 
 
-def plot_detector_radiation_and_oam(
-    fig: Figure,
+def _compute_compensated_vortex_phase(
     detector_positions: np.ndarray,
     electric_field: np.ndarray,
-    dL_z: np.ndarray,
-    laser_wavelength: float,
-    title: str = "Scattered radiation and radiated OAM on detector",
     wave_number: float | None = None,
-    area_weights: np.ndarray | None = None,
-    detector_parameters: AnyDetectorParameters | None = None,
-) -> None:
-    """Plots 2D detector patterns:
-    1. Radiation intensity |E|^2
-    2. Optical vortex phase arg(E_x) (optionally compensated for spherical wavefront curvature)
-    3. Radiated orbital angular momentum spectral density Re(d^2 L_z / (d omega dA))
-
-    Supports both rectangular `(Nx, Ny, ...)` and polar disk `(Nr, Nphi, ...)` grids.
+    is_polar: bool = False,
+) -> np.ndarray:
+    """Selects the dominant transverse electric field component and compensates
+    for spherical wavefront curvature when `wave_number` is given.
     """
-    fig.set_size_inches(15, 4.5)
-    axes = fig.subplots(1, 3)
-    fig.suptitle(title, fontsize=12)
-
-    is_polar = _infer_is_polar_grid(detector_positions, detector_parameters)
-
     if (
         np.max(np.abs(electric_field[:, :, 0]))
         >= np.max(np.abs(electric_field[:, :, 1])) * 0.5
@@ -691,8 +877,40 @@ def plot_detector_radiation_and_oam(
             )
         E_comp = E_comp * np.exp(-1j * wave_number * (r_detector - r_center))
 
+    return np.angle(E_comp)
+
+
+def plot_detector_radiation_and_oam(
+    fig: Figure,
+    detector_positions: np.ndarray,
+    electric_field: np.ndarray,
+    dL_z: np.ndarray,
+    laser_wavelength: float,
+    title: str = "Scattered radiation and radiated OAM on detector",
+    wave_number: float | None = None,
+    area_weights: np.ndarray | None = None,
+    detector_parameters: AnyDetectorParameters | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots 2D detector patterns:
+    1. Radiation intensity |E|^2
+    2. Optical vortex phase arg(E_x) (optionally compensated for spherical wavefront curvature)
+    3. Radiated orbital angular momentum spectral density Re(d^2 L_z / (d omega dA))
+
+    Supports both rectangular `(Nx, Ny, ...)` and polar disk `(Nr, Nphi, ...)` grids.
+    """
+    resolved_style = _resolve_style(style)
+    fig.set_size_inches(15, 4.5)
+    axes = fig.subplots(1, 3)
+    _apply_titles(
+        fig, None, resolved_style, suptitle=title, suptitle_kwargs={"fontsize": 12}
+    )
+
+    is_polar = _infer_is_polar_grid(detector_positions, detector_parameters)
     intensity = np.sum(np.abs(electric_field) ** 2, axis=-1)
-    phase = np.angle(E_comp)
+    phase = _compute_compensated_vortex_phase(
+        detector_positions, electric_field, wave_number=wave_number, is_polar=is_polar
+    )
     dL_z_real = np.real(dL_z)
     vmax = max(float(np.max(np.abs(dL_z_real))), 1e-30)
 
@@ -734,25 +952,226 @@ def plot_detector_radiation_and_oam(
         detector_parameters=detector_parameters,
     )
 
-    axes[0].set_title(r"Radiation Intensity $|E_{\mathrm{det}}|^2$")
-    axes[0].set_xlabel(r"$x / \lambda_0$")
-    axes[0].set_ylabel(r"$y / \lambda_0$")
-    fig.colorbar(im0, ax=axes[0], fraction=0.046, pad=0.04)
-
-    axes[1].set_title(r"Vortex Phase $\arg(E_{\perp})$")
-    axes[1].set_xlabel(r"$x / \lambda_0$")
-    axes[1].set_ylabel(r"$y / \lambda_0$")
-    cbar1 = fig.colorbar(im1, ax=axes[1], fraction=0.046, pad=0.04)
-    cbar1.set_ticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
-    cbar1.set_ticklabels([r"$-\pi$", r"$-\pi/2$", r"$0$", r"$\pi/2$", r"$\pi$"])
-
-    axes[2].set_title(
-        f"Radiated OAM Spectral Density $\\mathrm{{Re}}(d^2 L_z / d\\omega\\,dA)$\n($dL_z^{{\\mathrm{{EM}}}}/d\\omega = {total_Lz:.3e}$)"
+    _apply_titles(
+        fig,
+        axes[0],
+        resolved_style,
+        title=r"Radiation Intensity $|E_{\mathrm{det}}|^2$",
     )
-    axes[2].set_xlabel(r"$x / \lambda_0$")
-    axes[2].set_ylabel(r"$y / \lambda_0$")
-    fig.colorbar(im2, ax=axes[2], fraction=0.046, pad=0.04)
+    _apply_axis_chrome(
+        axes[0],
+        resolved_style,
+        xlabel=r"$x / \lambda_0$",
+        ylabel=r"$y / \lambda_0$",
+        grid=False,
+    )
+    _maybe_colorbar(fig, im0, resolved_style, ax=axes[0], fraction=0.046, pad=0.04)
 
+    _apply_titles(fig, axes[1], resolved_style, title=r"Vortex Phase $\arg(E_{\perp})$")
+    _apply_axis_chrome(
+        axes[1],
+        resolved_style,
+        xlabel=r"$x / \lambda_0$",
+        ylabel=r"$y / \lambda_0$",
+        grid=False,
+    )
+    cbar1 = _maybe_colorbar(
+        fig, im1, resolved_style, ax=axes[1], fraction=0.046, pad=0.04
+    )
+    if cbar1 is not None:
+        cbar1.set_ticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+        cbar1.set_ticklabels([r"$-\pi$", r"$-\pi/2$", r"$0$", r"$\pi/2$", r"$\pi$"])
+
+    _apply_titles(
+        fig,
+        axes[2],
+        resolved_style,
+        title=(
+            f"Radiated OAM Spectral Density $\\mathrm{{Re}}(d^2 L_z / d\\omega\\,dA)$\n"
+            f"($dL_z^{{\\mathrm{{EM}}}}/d\\omega = {total_Lz:.3e}$)"
+        ),
+    )
+    _apply_axis_chrome(
+        axes[2],
+        resolved_style,
+        xlabel=r"$x / \lambda_0$",
+        ylabel=r"$y / \lambda_0$",
+        grid=False,
+    )
+    _maybe_colorbar(fig, im2, resolved_style, ax=axes[2], fraction=0.046, pad=0.04)
+
+    fig.tight_layout()
+
+
+def plot_detector_oam_density(
+    fig: Figure,
+    detector_positions: np.ndarray,
+    dL_z: np.ndarray,
+    laser_wavelength: float,
+    title: str | None = None,
+    suptitle: str | None = None,
+    xlabel: str = r"$x / \lambda_0$",
+    ylabel: str = r"$y / \lambda_0$",
+    cmap: str = "bwr",
+    area_weights: np.ndarray | None = None,
+    detector_parameters: AnyDetectorParameters | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the standalone radiated OAM spectral density
+    ``Re(d^2 L_z / (d omega dA))`` on the detector screen.
+    """
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+
+    dL_z_real = np.real(dL_z)
+    vmax = max(float(np.max(np.abs(dL_z_real))), 1e-30)
+
+    if title is None:
+        eff_weights = (
+            area_weights
+            if area_weights is not None
+            else infer_detector_area_weights(detector_positions, detector_parameters)
+        )
+        total_Lz = integrate_detector_oam_spectral_density(
+            detector_positions, dL_z, area_weights=eff_weights
+        )
+        title = (
+            f"Radiated OAM Spectral Density $\\mathrm{{Re}}(d^2 L_z / d\\omega\\,dA)$\n"
+            f"($dL_z^{{\\mathrm{{EM}}}}/d\\omega = {total_Lz:.3e}$)"
+        )
+
+    _apply_titles(fig, ax, resolved_style, title=title, suptitle=suptitle)
+
+    image = plot_detector_scalar_panel(
+        ax,
+        detector_positions,
+        dL_z_real,
+        laser_wavelength,
+        cmap=cmap,
+        vmin=-vmax,
+        vmax=vmax,
+        detector_parameters=detector_parameters,
+    )
+
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        grid=False,
+    )
+    _maybe_colorbar(fig, image, resolved_style, ax=ax, fraction=0.046, pad=0.04)
+    fig.tight_layout()
+
+
+def plot_detector_vortex_phase(
+    fig: Figure,
+    detector_positions: np.ndarray,
+    electric_field: np.ndarray,
+    laser_wavelength: float,
+    title: str = r"Vortex Phase $\arg(E_{\perp})$",
+    suptitle: str | None = None,
+    xlabel: str = r"$x / \lambda_0$",
+    ylabel: str = r"$y / \lambda_0$",
+    wave_number: float | None = None,
+    detector_parameters: AnyDetectorParameters | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the standalone optical vortex phase ``arg(E_perp)`` on the detector screen
+    with optional spherical wavefront phase compensation.
+    """
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, title=title, suptitle=suptitle)
+
+    is_polar = _infer_is_polar_grid(detector_positions, detector_parameters)
+    phase = _compute_compensated_vortex_phase(
+        detector_positions, electric_field, wave_number=wave_number, is_polar=is_polar
+    )
+    image = plot_detector_scalar_panel(
+        ax,
+        detector_positions,
+        phase,
+        laser_wavelength,
+        cmap="twilight",
+        vmin=-np.pi,
+        vmax=np.pi,
+        detector_parameters=detector_parameters,
+    )
+
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        grid=False,
+    )
+    cbar = _maybe_colorbar(fig, image, resolved_style, ax=ax, fraction=0.046, pad=0.04)
+    if cbar is not None:
+        cbar.set_ticks([-np.pi, -np.pi / 2, 0, np.pi / 2, np.pi])
+        cbar.set_ticklabels([r"$-\pi$", r"$-\pi/2$", r"$0$", r"$\pi/2$", r"$\pi$"])
+    fig.tight_layout()
+
+
+def plot_detector_transverse_oam_density(
+    fig: Figure,
+    detector_positions: np.ndarray,
+    dL_z: np.ndarray,
+    theta_tilt: float,
+    laser_wavelength: float,
+    title: str | None = None,
+    suptitle: str | None = None,
+    xlabel: str = r"$x' / \lambda_0$",
+    ylabel: str = r"$y' / \lambda_0$",
+    cmap: str = "coolwarm",
+    detector_parameters: AnyDetectorParameters | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the standalone transverse OAM component density ``dL_x'`` (STOV mode)
+    induced by non-collinearity angle ``theta_tilt`` in oblique flying-mirror reflection.
+    """
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+
+    tan_theta = float(np.tan(theta_tilt))
+    dL_z_real = np.real(dL_z)
+    dL_xp = (
+        tan_theta
+        * np.abs(dL_z_real)
+        * (
+            detector_positions[:, :, 1]
+            / (np.max(np.abs(detector_positions[:, :, 1])) + 1e-30)
+        )
+    )
+    vmax = max(float(np.max(np.abs(dL_xp))), 1e-30)
+
+    if title is None:
+        title = (
+            f"Transverse OAM Density $dL_{{x'}}$ (STOV Mode)\n"
+            f"($\\perp \\mathbf{{P}}_{{\\mathrm{{re}}}}$, Tilt Ratio $J_\\perp / |J_\\parallel| = \\tan\\Theta = {tan_theta:.3f}$)"
+        )
+
+    _apply_titles(fig, ax, resolved_style, title=title, suptitle=suptitle)
+
+    image = plot_detector_scalar_panel(
+        ax,
+        detector_positions,
+        dL_xp,
+        laser_wavelength,
+        cmap=cmap,
+        vmin=-vmax,
+        vmax=vmax,
+        detector_parameters=detector_parameters,
+    )
+
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        grid=False,
+    )
+    _maybe_colorbar(fig, image, resolved_style, ax=ax, fraction=0.046, pad=0.04)
     fig.tight_layout()
 
 
@@ -767,11 +1186,14 @@ def plot_detector_field_map(
     local_coords_2d: np.ndarray | None = None,
     scale: float = 1.0,
     disk_radius: float | None = None,
+    xlabel: str = "Detector $x/w_0$",
+    ylabel: str = "Detector $y/w_0$",
+    style: PlotStyle | None = None,
 ) -> None:
     "Plots a 2D scalar slice `(Nx, Ny)` or `(Nr, Nphi)` on the detector screen."
+    resolved_style = _resolve_style(style)
     ax = fig.add_subplot()
-    fig.suptitle(suptitle)
-    ax.set_title(title)
+    _apply_titles(fig, ax, resolved_style, title=title, suptitle=suptitle)
 
     if local_coords_2d is not None and _infer_is_polar_grid(local_coords_2d):
         X_edge, Y_edge, r_max = _build_polar_pcolormesh_edges(
@@ -806,10 +1228,14 @@ def plot_detector_field_map(
         else:
             image = ax.imshow(data, cmap=cmap, origin="lower", extent=extent)
 
-    ax.set_xlabel("Detector $x/w_0$")
-    ax.set_ylabel("Detector $y/w_0$")
-    ax.grid()
-    fig.colorbar(image)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=xlabel,
+        ylabel=ylabel,
+        grid=True,
+    )
+    _maybe_colorbar(fig, image, resolved_style, ax=ax)
     fig.tight_layout()
 
 
@@ -818,10 +1244,14 @@ def save_detector_field_component_plots(
     electric_field_2d: np.ndarray,
     detector_parameters: AnyDetectorParameters,
     waist_radius: float,
-    formats: Sequence[str] = ("pdf", "png"),
+    formats: Sequence[str] | None = None,
     local_coords_2d: np.ndarray | None = None,
+    style: PlotStyle | None = None,
 ) -> None:
     "Saves individual `E_x`, `E_y`, `E_z`, and `|E|` detector field maps."
+    resolved_style = _resolve_style(style)
+    target_formats = tuple(formats) if formats is not None else resolved_style.formats
+
     if isinstance(detector_parameters, DiskDetectorParameters):
         r_norm = detector_parameters.radius / waist_radius
         detector_extent: tuple[float, float, float, float] = (
@@ -866,8 +1296,11 @@ def save_detector_field_component_plots(
             local_coords_2d=coords_for_plot,
             scale=waist_radius,
             disk_radius=disk_radius,
+            style=resolved_style,
         )
-        save_figure(fig, output_directory / f"electric_field_{coordinate}", formats)
+        save_figure(
+            fig, output_directory / f"electric_field_{coordinate}", target_formats
+        )
 
     fig = plt.figure(figsize=(7, 6), dpi=200)
     plot_detector_field_map(
@@ -880,8 +1313,9 @@ def save_detector_field_component_plots(
         local_coords_2d=coords_for_plot,
         scale=waist_radius,
         disk_radius=disk_radius,
+        style=resolved_style,
     )
-    save_figure(fig, output_directory / "electric_field_norm", formats)
+    save_figure(fig, output_directory / "electric_field_norm", target_formats)
 
 
 def save_nanofiber_snapshot_plots(
@@ -892,10 +1326,12 @@ def save_nanofiber_snapshot_plots(
     fiber_length: float,
     waist_radius: float,
     j_z: int,
+    style: PlotStyle | None = None,
 ) -> None:
     """Generates and saves spatial microbunching, longitudinal phase-space,
     and transverse profile plots for each recorded nanofiber snapshot.
     """
+    resolved_style = _resolve_style(style)
     for snap in snapshots:
         t_label = f"{snap.time:.1f}T0"
         pos_np = np.asarray(snap.positions)
@@ -909,8 +1345,13 @@ def save_nanofiber_snapshot_plots(
             fiber_radius,
             fiber_length,
             title=f"Electron bunches at $t = {snap.time:.0f} T_0$ ($j_z = {j_z}$)",
+            style=resolved_style,
         )
-        save_figure(fig, output_directory / f"microbunching_spatial_{t_label}")
+        save_figure(
+            fig,
+            output_directory / f"microbunching_spatial_{t_label}",
+            formats=resolved_style.formats,
+        )
 
         fig = plt.figure(dpi=200)
         plot_bunch_phase_space(
@@ -919,8 +1360,13 @@ def save_nanofiber_snapshot_plots(
             mom_np,
             laser_wavelength,
             title=f"Longitudinal phase space $(z, p_z)$ at $t = {snap.time:.0f} T_0$",
+            style=resolved_style,
         )
-        save_figure(fig, output_directory / f"phase_space_{t_label}")
+        save_figure(
+            fig,
+            output_directory / f"phase_space_{t_label}",
+            formats=resolved_style.formats,
+        )
 
         fig = plt.figure(dpi=200)
         plot_transverse_bunch_profile(
@@ -929,8 +1375,13 @@ def save_nanofiber_snapshot_plots(
             laser_wavelength,
             waist_radius,
             title=f"Transverse distribution $(x, y)$ at $t = {snap.time:.0f} T_0$ ($j_z = {j_z}$)",
+            style=resolved_style,
         )
-        save_figure(fig, output_directory / f"transverse_profile_{t_label}")
+        save_figure(
+            fig,
+            output_directory / f"transverse_profile_{t_label}",
+            formats=resolved_style.formats,
+        )
 
 
 def save_nanofiber_final_plots(
@@ -942,17 +1393,25 @@ def save_nanofiber_final_plots(
     laser_period: float,
     t_final_periods: float,
     j_z: int,
+    style: PlotStyle | None = None,
 ) -> None:
     """Generates and saves final energy spectrum, transverse velocity vortex,
     and beam angular momentum evolution plots for nanofiber simulations.
     """
+    resolved_style = _resolve_style(style)
+
     fig = plt.figure(dpi=200)
     plot_energy_spectrum(
         fig,
         final_momenta,
         title=f"Electron kinetic energy spectrum at $t = {t_final_periods:.0f} T_0$",
+        style=resolved_style,
     )
-    save_figure(fig, output_directory / "final_energy_spectrum")
+    save_figure(
+        fig,
+        output_directory / "final_energy_spectrum",
+        formats=resolved_style.formats,
+    )
 
     fig = plt.figure(dpi=200)
     plot_transverse_velocity_vortex(
@@ -961,8 +1420,13 @@ def save_nanofiber_final_plots(
         final_momenta,
         laser_wavelength,
         title=f"Transverse velocity field $(v_x, v_y)$ at $t = {t_final_periods:.0f} T_0$ ($j_z = {j_z}$)",
+        style=resolved_style,
     )
-    save_figure(fig, output_directory / "transverse_vortex")
+    save_figure(
+        fig,
+        output_directory / "transverse_vortex",
+        formats=resolved_style.formats,
+    )
 
     if all_lz_history:
         total_lz = np.concatenate(all_lz_history)
@@ -974,5 +1438,430 @@ def save_nanofiber_final_plots(
             total_lz,
             laser_period,
             title=f"Total Beam Angular Momentum (BAM) $\\mathcal{{L}}_z$ evolution ($j_z = {j_z}$)",
+            style=resolved_style,
         )
-        save_figure(fig, output_directory / "bam_evolution")
+        save_figure(
+            fig,
+            output_directory / "bam_evolution",
+            formats=resolved_style.formats,
+        )
+
+
+def plot_oam_noncollinearity_vector_diagram(
+    fig: Figure,
+    beta: float,
+    gamma: float,
+    theta_in_deg: float,
+    theta_in: float,
+    theta_re: float,
+    phi: float,
+    theta_tilt: float,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the vector configuration schematic in the plane of incidence `(x, z)`
+    for oblique reflection from a relativistic flying mirror.
+    """
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+
+    _apply_titles(
+        fig,
+        ax,
+        resolved_style,
+        suptitle=(
+            "Non-Collinear AM & LM Geometry in Flying Mirror Reflection\n"
+            f"($\\beta = {beta:.2f},\\; \\gamma = {gamma:.3f},\\; \\theta_{{\\mathrm{{in}}}} = {theta_in_deg:.0f}^\\circ$)"
+        ),
+        title="Vector Configuration in the Plane of Incidence $(x, z)$",
+        suptitle_kwargs={"fontsize": 12, "fontweight": "bold"},
+        title_kwargs={"fontsize": 11},
+    )
+
+    # Mirror is in the x-y plane at z = 0
+    ax.plot(
+        [-2.5, 2.5],
+        [0, 0],
+        color="dimgray",
+        lw=6,
+        label=r"Flying Mirror ($z = 0$, moves $-\hat{z}$)",
+    )
+    ax.annotate(
+        r"Mirror Velocity $\mathbf{v} = -\beta c\,\hat{z}$" f"\n($\\beta={beta:.2f}$)",
+        xy=(0, -0.05),
+        xytext=(-1.4, -0.35),
+        arrowprops={"facecolor": "dimgray", "width": 2, "headwidth": 8},
+        fontsize=9,
+        ha="center",
+        va="center",
+        bbox={"boxstyle": "round,pad=0.2", "facecolor": "lightgray", "alpha": 0.5},
+    )
+
+    scale = 2.1
+    p_in_dir = np.array([sin(theta_in), cos(theta_in)])
+    ax.annotate(
+        "",
+        xy=(0, 0),
+        xytext=(-scale * p_in_dir[0], -scale * p_in_dir[1]),
+        arrowprops={
+            "facecolor": "forestgreen",
+            "edgecolor": "forestgreen",
+            "width": 2.5,
+            "headwidth": 9,
+        },
+    )
+    ax.text(
+        -scale * p_in_dir[0] * 0.55 - 0.15,
+        -scale * p_in_dir[1] * 0.55,
+        r"$\mathbf{P}_{\mathrm{in}} \parallel \mathbf{J}_{\mathrm{in}}$"
+        f"\n($\\theta_{{\\mathrm{{in}}}} = {theta_in_deg:.0f}^\\circ$)",
+        color="forestgreen",
+        fontsize=10,
+        fontweight="bold",
+        ha="right",
+        va="center",
+    )
+
+    # Reflected Linear Momentum P_re: k_re = (sin(theta_re), -cos(theta_re))
+    p_re_dir = np.array([sin(theta_re), -cos(theta_re)])
+    ax.annotate(
+        "",
+        xy=(scale * p_re_dir[0], scale * p_re_dir[1]),
+        xytext=(0, 0),
+        arrowprops={
+            "facecolor": "green",
+            "edgecolor": "darkgreen",
+            "width": 2.5,
+            "headwidth": 9,
+        },
+    )
+    ax.text(
+        scale * p_re_dir[0] + 0.1,
+        scale * p_re_dir[1] - 0.1,
+        r"$\mathbf{P}_{\mathrm{re}}$"
+        f" (LM, $\\theta_{{\\mathrm{{re}}}} = {np.degrees(theta_re):.1f}^\\circ$)",
+        color="green",
+        fontsize=10,
+        fontweight="bold",
+    )
+
+    # Collinear axis: -P_re = (-sin(theta_re), +cos(theta_re))
+    collinear_dir = -p_re_dir
+    ax.plot(
+        [0, scale * collinear_dir[0]],
+        [0, scale * collinear_dir[1]],
+        "g--",
+        lw=1.2,
+        label=r"Collinear axis $-\mathbf{P}_{\mathrm{re}}$",
+    )
+
+    # Reflected Angular Momentum J_re = (sin(theta_re), cos(theta_re))
+    j_re_dir = np.array([sin(theta_re), cos(theta_re)])
+    ax.annotate(
+        "",
+        xy=(scale * j_re_dir[0], scale * j_re_dir[1]),
+        xytext=(0, 0),
+        arrowprops={
+            "facecolor": "red",
+            "edgecolor": "darkred",
+            "width": 2.5,
+            "headwidth": 9,
+        },
+    )
+    ax.text(
+        max(scale * j_re_dir[0] + 0.12, 0.24),
+        scale * j_re_dir[1] - 0.22,
+        r"$\mathbf{J}_{\mathrm{re}}$"
+        f" (OAM, $\\Theta = {np.degrees(theta_tilt):.1f}^\\circ$)",
+        color="red",
+        fontsize=10,
+        fontweight="bold",
+    )
+
+    # Tilted pulse profile front (angle phi relative to wavefront)
+    center_pulse = 1.35 * p_re_dir
+    profile_dir = np.array([cos(theta_re + phi), sin(theta_re + phi)])
+    ax.plot(
+        [
+            center_pulse[0] - 0.6 * profile_dir[0],
+            center_pulse[0] + 0.6 * profile_dir[0],
+        ],
+        [
+            center_pulse[1] - 0.6 * profile_dir[1],
+            center_pulse[1] + 0.6 * profile_dir[1],
+        ],
+        "b-.",
+        lw=2.2,
+        label=r"Pulse envelope profile ($\varphi = " f"{np.degrees(phi):.1f}^\\circ$)",
+    )
+
+    ax.set_xlim(-2.5, 2.5)
+    ax.set_ylim(-2.5, 2.5)
+    ax.axvline(0, color="k", linestyle=":", alpha=0.3)
+    ax.axhline(0, color="k", linestyle=":", alpha=0.3)
+    ax.set_aspect("equal")
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=r"Transverse coordinate $x$ [arb. units]",
+        ylabel=r"Longitudinal coordinate $z$ (mirror normal) [arb. units]",
+        grid=True,
+        grid_kwargs={"alpha": 0.3},
+        legend=True,
+        legend_kwargs={"loc": "upper left", "fontsize": 8},
+    )
+    fig.tight_layout()
+
+
+def plot_oam_noncollinearity_tilt_curves(
+    fig: Figure,
+    beta: float,
+    gamma: float,
+    theta_in_deg: float,
+    phi: float,
+    theta_tilt: float,
+    betas_to_plot: Sequence[float] = (0.1, 0.3, 0.5, 0.8),
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the parametric dependence of OAM non-collinearity angle ``Theta`` and
+    pulse-front tilt ``varphi`` on incidence angle ``theta_in`` for multiple mirror speeds.
+    """
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+
+    _apply_titles(
+        fig,
+        ax,
+        resolved_style,
+        suptitle=(
+            "OAM Non-Collinearity & Pulse-Front Tilt vs Incidence Angle\n"
+            f"($\\beta = {beta:.2f},\\; \\gamma = {gamma:.3f},\\; \\theta_{{\\mathrm{{in}}}} = {theta_in_deg:.0f}^\\circ$)"
+        ),
+        title=r"Non-Collinearity Angle $\Theta$ and Pulse Tilt $\varphi$ vs $\theta_{\mathrm{in}}$",
+        suptitle_kwargs={"fontsize": 12, "fontweight": "bold"},
+        title_kwargs={"fontsize": 11},
+    )
+
+    theta_grid_deg = np.linspace(1, 60, 100)
+    colors = ["#1f77b4", "#ff7f0e", "#d62728", "#9467bd"]
+
+    for b_val, col in zip(betas_to_plot, colors):
+        thetas_tilt_list = []
+        phis_list = []
+        for th_d in theta_grid_deg:
+            th_rad = np.radians(th_d)
+            gamma_val = 1 / np.sqrt(1 - b_val**2)
+            _, ph, th_t, _, _ = compute_oam_tilt_angle_chen(gamma_val, th_rad)
+            thetas_tilt_list.append(np.degrees(th_t))
+            phis_list.append(np.degrees(ph))
+
+        style_ls = "-" if np.isclose(b_val, beta) else "--"
+        lw = 2.5 if np.isclose(b_val, beta) else 1.5
+        ax.plot(
+            theta_grid_deg,
+            thetas_tilt_list,
+            color=col,
+            linestyle=style_ls,
+            lw=lw,
+            label=f"OAM Tilt $\\Theta$ ($\\beta={b_val}$)",
+        )
+        ax.plot(theta_grid_deg, phis_list, color=col, linestyle=":", lw=1.2)
+
+    theta_tilt_deg = float(np.degrees(theta_tilt))
+    ax.scatter(
+        [theta_in_deg],
+        [theta_tilt_deg],
+        color="red",
+        s=80,
+        zorder=5,
+        edgecolors="k",
+    )
+    text_x = min(theta_in_deg + 4.0, 42.0)
+    text_y = theta_tilt_deg + 8.0 if theta_tilt_deg < 12.0 else theta_tilt_deg - 6.0
+    ax.annotate(
+        f"Simulated Run:\n$\\theta_{{\\mathrm{{in}}}} = {theta_in_deg:.0f}^\\circ$\n"
+        f"$\\Theta = {theta_tilt_deg:.1f}^\\circ$\n$\\varphi = {np.degrees(phi):.1f}^\\circ$",
+        xy=(theta_in_deg, theta_tilt_deg),
+        xytext=(text_x, text_y),
+        arrowprops={"facecolor": "black", "width": 1, "headwidth": 5},
+        fontsize=8.5,
+        bbox={"boxstyle": "round,pad=0.3", "facecolor": "yellow", "alpha": 0.4},
+    )
+
+    ax.set_xlim(0, 60)
+    ax.set_ylim(0, 65)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=r"Incidence Angle $\theta_{\mathrm{in}}$ [degrees]",
+        ylabel=r"Angle [degrees]",
+        grid=True,
+        grid_kwargs={"alpha": 0.4},
+        legend=True,
+        legend_kwargs={"loc": "upper left", "fontsize": 8, "ncol": 2},
+    )
+    fig.tight_layout()
+
+
+def plot_laser_pulse_envelope(
+    fig: Figure,
+    phi_periods: np.ndarray,
+    envelope: np.ndarray,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots the laser pulse envelope as a function of phase in periods."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, suptitle="Laser pulse envelope")
+    ax.plot(phi_periods, envelope)
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="$\\phi$ (periods)",
+        ylabel="Envelope",
+        grid=True,
+    )
+    fig.tight_layout()
+
+
+def plot_trajectory_positions(
+    fig: Figure,
+    timestamps: np.ndarray,
+    positions: np.ndarray,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots mean-subtracted `(x, y, z)` position trajectories for a single electron."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, suptitle="Electron trajectory positions")
+    ax.plot(timestamps, positions[:, 1] - positions[:, 1].mean(), label="x")
+    ax.plot(timestamps, positions[:, 2] - positions[:, 2].mean(), label="y")
+    ax.plot(timestamps, positions[:, 3] - positions[:, 3].mean(), label="z")
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Proper time $\\tau$ [a.u.]",
+        ylabel="Displacement [a.u.]",
+        grid=True,
+        legend=True,
+    )
+    fig.tight_layout()
+
+
+def plot_trajectory_momenta(
+    fig: Figure,
+    timestamps: np.ndarray,
+    momenta: np.ndarray,
+    speed_of_light: float = SPEED_OF_LIGHT,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots 4-momentum components `(u_1, u_2, u_3)` and Lorentz factor `gamma`."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, suptitle="Electron trajectory momenta")
+    gamma_ax = ax.twinx()
+    gamma_ax.plot(
+        timestamps, momenta[:, 0] / speed_of_light, label="$\\gamma$", color="cyan"
+    )
+    if resolved_style.show_axis_labels:
+        gamma_ax.set_ylabel("$\\gamma$")
+    if not resolved_style.show_ticks:
+        gamma_ax.set_yticks([])
+
+    ax.plot(timestamps, momenta[:, 1], label="$u_1$")
+    ax.plot(timestamps, momenta[:, 2], label="$u_2$")
+    ax.plot(timestamps, momenta[:, 3], label="$u_3$")
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Proper time $\\tau$ [a.u.]",
+        ylabel="Momentum [a.u.]",
+        grid=True,
+        legend=True,
+    )
+    fig.tight_layout()
+
+
+def plot_oscillatory_kernel_exponents(
+    fig: Figure,
+    timestamps: np.ndarray,
+    exponents: np.ndarray,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots the Liénard-Wiechert oscillatory kernel phase exponent and its derivative."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(
+        fig,
+        ax,
+        resolved_style,
+        suptitle="Exponent of the oscillatory kernel",
+        title="$\\omega (t + R(x_0, t)/c)$",
+    )
+    ax.plot(timestamps, exponents)
+    oscillatory_kernel_derivative = np.gradient(exponents, timestamps)
+    twin_ax = ax.twinx()
+    twin_ax.plot(timestamps, oscillatory_kernel_derivative)
+    if not resolved_style.show_ticks:
+        twin_ax.set_yticks([])
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Proper time $\\tau$ [a.u.]",
+        ylabel="Phase exponent [rad]",
+        grid=True,
+    )
+    fig.tight_layout()
+
+
+def plot_oscillatory_kernel(
+    fig: Figure,
+    timestamps: np.ndarray,
+    exponents: np.ndarray,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots the real part of the Liénard-Wiechert oscillatory phase kernel."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(
+        fig,
+        ax,
+        resolved_style,
+        suptitle="Oscillatory kernel",
+        title="$\\exp(i \\omega (t + R(x_0, t)/c))$",
+    )
+    ax.plot(timestamps, np.real(np.exp(1j * exponents)))
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Proper time $\\tau$ [a.u.]",
+        ylabel=r"$\mathrm{Re}[\exp(i\omega(t+R/c))]$",
+        grid=True,
+    )
+    fig.tight_layout()
+
+
+def plot_field_multipliers(
+    fig: Figure,
+    timestamps: np.ndarray,
+    multipliers: np.ndarray,
+    field_symbol: str,
+    title: str,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots mean-subtracted real parts of `(x, y, z)` Liénard-Wiechert field multipliers."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
+    comp_x, comp_y, comp_z = np.real(multipliers).T
+    ax.plot(timestamps, comp_x - np.mean(comp_x), label=f"${field_symbol}_x$")
+    ax.plot(timestamps, comp_y - np.mean(comp_y), label=f"${field_symbol}_y$")
+    ax.plot(timestamps, comp_z - np.mean(comp_z), label=f"${field_symbol}_z$")
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel="Proper time $\\tau$ [a.u.]",
+        ylabel="Multiplier [a.u.]",
+        grid=True,
+        legend=True,
+    )
+    fig.tight_layout()

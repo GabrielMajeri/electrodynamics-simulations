@@ -7,7 +7,6 @@ from typing import Annotated, cast
 import jax
 import jax.numpy as jnp
 import jax_dataclasses as jdc
-import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from rich import print
@@ -33,13 +32,15 @@ from electrodynamics.initial_conditions import (
 )
 from electrodynamics.integrate import integration_step_rk4
 from electrodynamics.jax import initialize_jax
-from electrodynamics.plotting import save_figure
+from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import Polarizations
-from electrodynamics.pulse import (
-    PulseWithFlatPeakParameters,
-    gaussian_envelope_with_flat_peak,
+from electrodynamics.pulse import PulseWithFlatPeakParameters
+from electrodynamics.run_plots import plot_single_electron_run
+from electrodynamics.serialization import (
+    prepare_output_directory,
+    resolve_existing_run_directory,
+    save_json,
 )
-from electrodynamics.serialization import prepare_output_directory, save_json
 
 
 @jdc.pytree_dataclass
@@ -209,8 +210,114 @@ def main(
             help="Use exact paraxial derivatives for longitudinal EM fields (`E_z`, `B_z`) instead of envelope-only approximation."
         ),
     ] = True,
+    run_tag: Annotated[
+        str,
+        typer.Option(help="Optional custom tag for the output directory under runs/"),
+    ] = "",
+    plot_only: Annotated[
+        bool,
+        typer.Option(
+            "--plot-only",
+            rich_help_panel="Plotting",
+            help="Skip simulation and regenerate plots from an existing run directory",
+        ),
+    ] = False,
+    run_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Existing run directory to read when --plot-only is set",
+        ),
+    ] = None,
+    plot_output_dir: Annotated[
+        Path | None,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Optional output directory for generated plots (defaults to the run directory)",
+        ),
+    ] = None,
+    plot_titles: Annotated[
+        bool,
+        typer.Option(
+            "--plot-titles/--no-plot-titles",
+            rich_help_panel="Plotting",
+            help="Include figure titles and suptitles",
+        ),
+    ] = True,
+    plot_axis_labels: Annotated[
+        bool,
+        typer.Option(
+            "--plot-axis-labels/--no-plot-axis-labels",
+            rich_help_panel="Plotting",
+            help="Include x/y/z axis labels",
+        ),
+    ] = True,
+    plot_colorbar: Annotated[
+        bool,
+        typer.Option(
+            "--plot-colorbar/--no-plot-colorbar",
+            rich_help_panel="Plotting",
+            help="Include colorbars on color-mapped plots",
+        ),
+    ] = True,
+    plot_grid: Annotated[
+        bool,
+        typer.Option(
+            "--plot-grid/--no-plot-grid",
+            rich_help_panel="Plotting",
+            help="Include coordinate grids where applicable",
+        ),
+    ] = True,
+    plot_legend: Annotated[
+        bool,
+        typer.Option(
+            "--plot-legend/--no-plot-legend",
+            rich_help_panel="Plotting",
+            help="Include legends where applicable",
+        ),
+    ] = True,
+    plot_ticks: Annotated[
+        bool,
+        typer.Option(
+            "--plot-ticks/--no-plot-ticks",
+            rich_help_panel="Plotting",
+            help="Include axis ticks and tick labels",
+        ),
+    ] = True,
+    plot_formats: Annotated[
+        str,
+        typer.Option(
+            rich_help_panel="Plotting",
+            help="Comma-separated output formats (e.g. 'pdf' or 'pdf,png')",
+        ),
+    ] = "pdf",
 ) -> None:
     "Computes the trajectory and the scattered electric field for a single electron."
+    plot_style = build_plot_style(
+        titles=plot_titles,
+        axis_labels=plot_axis_labels,
+        colorbar=plot_colorbar,
+        grid=plot_grid,
+        legend=plot_legend,
+        ticks=plot_ticks,
+        formats=plot_formats,
+    )
+
+    if plot_only:
+        target_run_dir = resolve_existing_run_directory(
+            "single_electron_trajectory",
+            run_dir=run_dir,
+            overwrite=overwrite,
+            run_tag=run_tag,
+        )
+        generated = plot_single_electron_run(
+            target_run_dir, output_dir=plot_output_dir, style=plot_style
+        )
+        destination = target_run_dir if plot_output_dir is None else plot_output_dir
+        print(
+            f"[bold green]Generated {len(generated)} plot(s) from {target_run_dir} in {destination}[/bold green]"
+        )
+        return
 
     if radial_index < 0:
         print("`radial_index` must be a non-negative integer")
@@ -308,7 +415,7 @@ def main(
 
     print("Saving results to disk")
     output_directory = prepare_output_directory(
-        "single_electron_trajectory", run_datetime, overwrite=overwrite
+        "single_electron_trajectory", run_datetime, overwrite=overwrite, run_tag=run_tag
     )
 
     configuration = {
@@ -325,106 +432,23 @@ def main(
     }
     save_json(output_directory / "configuration.json", configuration)
 
-    fig, ax = plt.subplots(dpi=200)
-    fig.suptitle("Laser pulse envelope")
-    phi = jnp.linspace(0, 10 * tau_0 + peak_duration_periods * tau_0, 1000)
-    envelope = jnp.abs(
-        jnp.exp(1j * laser_parameters.frequency * phi)
-        * gaussian_envelope_with_flat_peak(
-            phi,
-            pulse_parameters.phi_0,
-            pulse_parameters.tau_0,
-            pulse_parameters.peak_duration_periods,
-        )
-    )
-    ax.plot(phi / ((2 * jnp.pi) / laser_frequency), envelope)
-    ax.set_xlabel("$\\phi$ (periods)")
-    ax.set_ylabel("Envelope")
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, output_directory / "laser_pulse_envelope", formats=("pdf",))
-
-    plot_electron_trajectory(
-        output_directory,
-        np.asarray(trajectory.timestamps),
-        np.asarray(trajectory.positions),
-        np.asarray(trajectory.momenta),
+    np.savez(
+        output_directory / "trajectory.npz",
+        timestamps=np.asarray(trajectory.timestamps),
+        positions=np.asarray(trajectory.positions),
+        momenta=np.asarray(trajectory.momenta),
+        oscillatory_kernel_exponents=np.asarray(
+            trajectory.oscillatory_kernel_exponents
+        ),
+        electric_field_multipliers=np.asarray(trajectory.electric_field_multipliers),
+        magnetic_field_multipliers=np.asarray(trajectory.magnetic_field_multipliers),
     )
 
-    fig, ax = plt.subplots(dpi=200)
-    fig.suptitle("Exponent of the oscillatory kernel")
-    ax.set_title("$\\omega (t + R(x_0, t)/c)$")
-    ax.plot(trajectory.timestamps, trajectory.oscillatory_kernel_exponents)
-    oscillatory_kernel_derivative = jnp.gradient(
-        trajectory.oscillatory_kernel_exponents, trajectory.timestamps
+    plot_single_electron_run(
+        output_directory, output_dir=plot_output_dir, style=plot_style
     )
-    twin_ax = ax.twinx()
-    twin_ax.plot(trajectory.timestamps, oscillatory_kernel_derivative)
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, output_directory / "oscillatory_kernel_exponents", formats=("pdf",))
-
-    fig, ax = plt.subplots(dpi=200)
-    fig.suptitle("Oscillatory kernel")
-    ax.set_title("$\\exp(i \\omega (t + R(x_0, t)/c))$")
-    ax.plot(
-        trajectory.timestamps,
-        jnp.real(jnp.exp(1j * trajectory.oscillatory_kernel_exponents)),
-    )
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, output_directory / "oscillatory_kernel", formats=("pdf",))
-
-    fig, ax = plt.subplots(dpi=200)
-    fig.suptitle("Multiplier in the electric field integral")
-    E_x, E_y, E_z = np.real(trajectory.electric_field_multipliers).T
-    ax.plot(trajectory.timestamps, E_x - np.mean(E_x), label="$E_x$")
-    ax.plot(trajectory.timestamps, E_y - np.mean(E_y), label="$E_y$")
-    ax.plot(trajectory.timestamps, E_z - np.mean(E_z), label="$E_z$")
-    ax.legend()
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, output_directory / "electric_field_multipliers", formats=("pdf",))
-
-    fig, ax = plt.subplots(dpi=200)
-    fig.suptitle("Multiplier in the magnetic field integral")
-    B_x, B_y, B_z = np.real(trajectory.magnetic_field_multipliers).T
-    ax.plot(trajectory.timestamps, B_x - np.mean(B_x), label="$B_x$")
-    ax.plot(trajectory.timestamps, B_y - np.mean(B_y), label="$B_y$")
-    ax.plot(trajectory.timestamps, B_z - np.mean(B_z), label="$B_z$")
-    ax.legend()
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, output_directory / "magnetic_field_multipliers", formats=("pdf",))
 
     print(f"Saved run output to '{output_directory}'")
-
-
-def plot_electron_trajectory(
-    plots_directory: Path,
-    timestamps: np.ndarray,
-    positions: np.ndarray,
-    momenta: np.ndarray,
-) -> None:
-    fig, ax = plt.subplots()
-    ax.plot(timestamps, positions[:, 1] - positions[:, 1].mean(), label="x")
-    ax.plot(timestamps, positions[:, 2] - positions[:, 2].mean(), label="y")
-    ax.plot(timestamps, positions[:, 3] - positions[:, 3].mean(), label="z")
-    ax.legend()
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, plots_directory / "trajectory_positions", formats=("pdf",))
-
-    fig, ax = plt.subplots()
-    gamma_ax = ax.twinx()
-    gamma_ax.plot(timestamps, momenta[:, 0] / c, label="$\\gamma$", color="cyan")
-    ax.plot(timestamps, momenta[:, 1], label="$u_1$")
-    ax.plot(timestamps, momenta[:, 2], label="$u_2$")
-    ax.plot(timestamps, momenta[:, 3], label="$u_3$")
-    ax.legend()
-    ax.grid()
-    fig.tight_layout()
-    save_figure(fig, plots_directory / "trajectory_momenta", formats=("pdf",))
 
 
 if __name__ == "__main__":

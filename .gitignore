@@ -18,3 +18,8 @@ jax_cache/
 
 # Default run output directory
 /runs/
+
+# Ignore output files
+*.pdf
+*.npy
+*.npz

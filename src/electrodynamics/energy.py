@@ -1225,7 +1225,7 @@ def build_energy_summary_dict(
     )
     quad_summary = (
         {
-            "num_frequencies": int(len(frequency_quadrature.frequencies)),
+            "num_frequencies": len(frequency_quadrature.frequencies),
             "omega_min": frequency_quadrature.omega_min,
             "omega_max": frequency_quadrature.omega_max,
             "omega_center": frequency_quadrature.omega_center,

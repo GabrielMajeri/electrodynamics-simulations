@@ -192,6 +192,7 @@ def compute_laguerre_gauss_beam_fields(
     l = parameters.azimuthal_index
     abs_l = abs(l)
 
+    # Dondera normalization factor for the Laguerre-Gauss mode: sqrt(2 * p! / (p + |l|)!)
     normalization_factor = sqrt(2 * factorial(p) / factorial(p + abs_l))
 
     # w_0 = w(0)

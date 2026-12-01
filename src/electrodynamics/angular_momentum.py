@@ -1,3 +1,4 @@
+from math import cos, sin
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -191,9 +192,7 @@ def _integrate_detector_scalar_2d(
     xs = detector_positions[:, 0, 0]
     ys = detector_positions[0, :, 1]
     area_sign = (1.0 if xs[-1] >= xs[0] else -1.0) * (1.0 if ys[-1] >= ys[0] else -1.0)
-    return float(
-        area_sign * np.trapezoid(np.trapezoid(values, xs, axis=0), ys, axis=0)
-    )
+    return float(area_sign * np.trapezoid(np.trapezoid(values, xs, axis=0), ys, axis=0))
 
 
 def integrate_detector_oam_spectral_density(
@@ -225,9 +224,7 @@ def compute_oam_per_photon(
     of a beam propagating along ``-z_hat``.
     """
     if propagation_sign not in (1, -1):
-        raise ValueError(
-            f"propagation_sign must be 1 or -1, got {propagation_sign}"
-        )
+        raise ValueError(f"propagation_sign must be 1 or -1, got {propagation_sign}")
     if electric_field.shape != (*detector_positions.shape[:2], 3):
         raise ValueError(
             f"electric_field shape {electric_field.shape} must match {(*detector_positions.shape[:2], 3)}"
@@ -245,3 +242,34 @@ def compute_oam_per_photon(
         return 0.0
 
     return float(propagation_sign * omega * total_dLz_domega / total_dU_domega)
+
+
+def compute_oam_tilt_angle_chen(
+    gamma: float, theta_in: float
+) -> tuple[float, float, float, np.ndarray, np.ndarray]:
+    """Computes the exact reflection kinematics, profile tilt phi, and OAM vector
+    ``j_re`` in Chen et al. coordinates:
+    - Mirror normal: +x
+    - In-plane transverse: +y
+    - Incident wavevector: ``k_in = (cos(theta_in), sin(theta_in), 0)``
+    - Reflected wavevector: ``k_re = (-cos(theta_re), sin(theta_re), 0)``
+    - Reflected OAM: ``j_re = (cos(theta_re), sin(theta_re), 0) / norm``
+    - Non-collinearity angle ``Theta`` between ``j_re`` and ``-k_re``.
+    """
+    from electrodynamics.fields import compute_relativistic_reflection_parameters
+
+    _, theta_re, _, phi = compute_relativistic_reflection_parameters(gamma, theta_in)
+
+    # In Chen et al. coordinates:
+    p_re = np.array([-cos(theta_re), sin(theta_re), 0.0])
+
+    # Upon reflection, normal component retains sign (+cos(theta_re)),
+    # in-plane transverse component is +sin(theta_re).
+    j_re = np.array([cos(theta_re), sin(theta_re), 0.0])
+    j_re /= np.linalg.norm(j_re)
+
+    # Angle between -p_re and j_re:
+    cos_theta = np.clip(np.dot(j_re, -p_re), -1.0, 1.0)
+    theta_tilt = float(np.arccos(cos_theta))
+
+    return theta_re, phi, theta_tilt, p_re, j_re
