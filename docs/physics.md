@@ -183,9 +183,11 @@ For a flat relativistic mirror moving along $-\hat{\mathbf{z}}$ with speed $\bet
    and the reflected OAM vector $\mathbf{J}_{\mathrm{re}}$ becomes non-collinear with the reflected linear momentum $\mathbf{P}_{\mathrm{re}}$ by tilt angle $\Theta$ ([`extended_oam_diagnostics.py`](../scripts/extended_oam_diagnostics.py#L26-L58)).
 
 4. **Nonlinear ponderomotive Doppler shift:**
-   In intense laser fields ($a_0 \gtrsim 1$) scattering off electrons initially moving with $\gamma$, longitudinal ponderomotive deceleration shifts the backward scattered frequency by ([`compute_doppler_shift_factor`](../src/electrodynamics/fields.py#L58)):
-   $$D_{\mathrm{NL}}(\gamma, a_0) = \frac{\gamma + \sqrt{\gamma^2 - 1}}{\gamma - \sqrt{\gamma^2 - 1} + \dfrac{a_0^2}{\gamma + \sqrt{\gamma^2 - 1}}},$$
-   which reduces to $(1+\beta)/(1-\beta)$ as $a_0 \to 0$, and to $1/(1 + a_0^2)$ for an electron initially at rest ($\gamma = 1$).
+   In intense laser fields ($a_{\mathrm{rms}} \gtrsim 1$, where $a_{\mathrm{rms}}^2 = \langle|\mathbf{a}_\perp|^2\rangle_{\mathrm{cycle}}$ equals $a_0^2$ on axis for $\mathrm{LG}_{0,0}$ and $a_0^2/2$ for plane waves / `GaussianBeamParameters` under unit-norm polarization) scattering off electrons initially moving with $\gamma$, longitudinal ponderomotive deceleration shifts the scattered frequency by ([`compute_doppler_shift_factor`](../src/electrodynamics/fields.py#L58)):
+   $$D_{\mathrm{NL}}(\gamma, \theta_{\mathrm{in}}, a_{\mathrm{rms}}) = \frac{D_0(\gamma, \theta_{\mathrm{in}})}{1 + a_{\mathrm{rms}}^2\,\dfrac{1 + \cos(\theta_{\mathrm{in}} + \theta_{\mathrm{re}})}{2\gamma^2(1 + \beta\cos\theta_{\mathrm{in}})(1 - \beta\cos\theta_{\mathrm{re}})}},$$
+   which reduces at head-on incidence ($\theta_{\mathrm{in}} = 0$) to
+   $$D_{\mathrm{NL}}(\gamma, a_{\mathrm{rms}}) = \frac{(\gamma + \sqrt{\gamma^2 - 1})^2}{1 + a_{\mathrm{rms}}^2} = \frac{\gamma + \sqrt{\gamma^2 - 1}}{\gamma - \sqrt{\gamma^2 - 1} + \dfrac{a_{\mathrm{rms}}^2}{\gamma + \sqrt{\gamma^2 - 1}}},$$
+   yielding $(1+\beta)/(1-\beta)$ as $a_{\mathrm{rms}} \to 0$ and $1/(1 + a_{\mathrm{rms}}^2)$ for an electron initially at rest ($\gamma = 1$).
 
 ---
 

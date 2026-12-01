@@ -6,6 +6,16 @@ import numpy as np
 
 @jdc.pytree_dataclass
 class Polarization:
+    """Normalized polarization vector in the x-y plane.
+
+    See [the Wikipedia article on Jones calculus](https://en.wikipedia.org/wiki/Jones_calculus)
+    for more information on the vector representation of polarization.
+
+    Attributes:
+        x: Complex amplitude of the x-component of the polarization vector.
+        y: Complex amplitude of the y-component of the polarization vector.
+    """
+
     x: complex
     y: complex
 

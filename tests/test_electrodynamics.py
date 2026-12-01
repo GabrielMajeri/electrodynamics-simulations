@@ -46,9 +46,33 @@ def test_doppler_shift() -> None:
     gamma = 5.0
     a_0 = 0.1
     doppler = compute_doppler_shift_factor(gamma, m_e, q, a_0)
-    # Doppler factor for counter-propagating head-on collision is ~ 4 * gamma^2 when a_0 << 1
-    assert doppler > 1.0
-    assert 4 * (gamma**2) * 0.8 < doppler < 4 * (gamma**2) * 1.1
+    # Exact head-on nonlinear Doppler factor: (gamma + sqrt(gamma^2 - 1))^2 / (1 + a_rms^2)
+    expected = ((gamma + np.sqrt(gamma**2 - 1.0)) ** 2) / (1.0 + a_0**2)
+    np.testing.assert_allclose(doppler, expected, rtol=1e-12)
+
+    # Strong-field redshift at a_0 = 1.0 halves the weak-field Doppler factor
+    doppler_weak = compute_doppler_shift_factor(gamma, m_e, q, 0.0)
+    doppler_strong = compute_doppler_shift_factor(gamma, m_e, q, 1.0)
+    np.testing.assert_allclose(doppler_strong, 0.5 * doppler_weak, rtol=1e-12)
+
+    # Electron at rest (gamma = 1): D = 1 / (1 + a_rms^2) head-on, 1 / (1 + a_rms^2 cos^2(theta_in)) oblique
+    np.testing.assert_allclose(
+        compute_doppler_shift_factor(1.0, m_e, q, 1.0), 0.5, rtol=1e-12
+    )
+    theta_in = np.radians(30.0)
+    np.testing.assert_allclose(
+        compute_doppler_shift_factor(1.0, m_e, q, 1.0, incidence_angle=theta_in),
+        1.0 / (1.0 + np.cos(theta_in) ** 2),
+        rtol=1e-12,
+    )
+
+    # Oblique weak-field limit matches compute_relativistic_reflection_parameters exactly
+    _, _, d0_oblique, _ = compute_relativistic_reflection_parameters(gamma, theta_in)
+    np.testing.assert_allclose(
+        compute_doppler_shift_factor(gamma, m_e, q, 0.0, incidence_angle=theta_in),
+        d0_oblique,
+        rtol=1e-12,
+    )
 
 
 def test_scattered_fields(jax_config) -> None:

@@ -56,21 +56,60 @@ def compute_relativistic_reflection_parameters(
 
 
 def compute_doppler_shift_factor(
-    gamma: float, particle_mass: float, particle_charge: float, a_0: float
+    gamma: float,
+    particle_mass: float = 1.0,
+    particle_charge: float = -1.0,
+    a_0: float = 0.0,
+    *,
+    incidence_angle: float = 0.0,
 ) -> float:
-    """Computes the Doppler shift factor, the multiplier for the frequency
-    of the scattered radiation emitted from a particle moving at relativistic speeds.
+    """Computes the exact dimensionless relativistic Doppler upshift factor
+    ``D = omega_1 / omega_0`` for radiation scattered by a relativistic particle
+    (moving along ``-z`` with Lorentz factor ``gamma``) in an intense laser field.
+
+    Parameters
+    ----------
+    gamma:
+        Initial relativistic Lorentz factor (``gamma >= 1``).
+    particle_mass:
+        Particle mass (retained for API compatibility; must be positive).
+    particle_charge:
+        Particle charge (retained for API compatibility; dimensionless ``a_0``
+        already incorporates ``|q| / (m * c * omega_0)``).
+    a_0:
+        Effective cycle-averaged RMS dimensionless vector potential
+        ``a_rms = sqrt(<|a_perp|^2>_cycle)`` experienced by the particle.
+        Under our unit-norm ``Polarization`` convention,
+        ``a_rms == a_0`` on axis for ``LaguerreGaussBeamParameters(p=0, l=0)``
+        and ``a_rms == a_0 / sqrt(2)`` for plane waves / ``GaussianBeamParameters``.
+    incidence_angle:
+        Laser incidence angle ``theta_in`` (in radians) relative to ``+z``.
+        Defaults to ``0.0`` (head-on backscattering).
     """
-    mc = particle_mass * c
+    if gamma < 1.0:
+        raise ValueError(f"gamma must satisfy gamma >= 1, got {gamma}")
+    if particle_mass <= 0.0:
+        raise ValueError(f"particle_mass must be positive, got {particle_mass}")
+    _ = particle_charge  # Dimensionless a_0 already absorbs |q| / (m * c * omega_0)
 
-    mc_gamma = mc * gamma
-    mc_sqrt_gamma = mc * sqrt(gamma**2 - 1)
+    a_rms_sq = a_0**2
 
-    return (mc_gamma + mc_sqrt_gamma) / (
-        mc_gamma
-        - mc_sqrt_gamma
-        + (a_0**2 * particle_charge**2) / (mc_gamma + mc_sqrt_gamma)
+    # Head-on incidence
+    if abs(incidence_angle) < 1e-12:
+        kappa = gamma + sqrt(gamma**2 - 1.0)
+        return (kappa**2) / (1.0 + a_rms_sq)
+
+    _, theta_re, d0, _ = compute_relativistic_reflection_parameters(
+        gamma, incidence_angle
     )
+    beta = sqrt(1.0 - 1.0 / (gamma**2))
+    ponderomotive_coeff = (1.0 + cos(incidence_angle + theta_re)) / (
+        2.0
+        * (gamma**2)
+        * (1.0 + beta * cos(incidence_angle))
+        * (1.0 - beta * cos(theta_re))
+    )
+    return d0 / (1.0 + a_rms_sq * ponderomotive_coeff)
 
 
 @jdc.jit
