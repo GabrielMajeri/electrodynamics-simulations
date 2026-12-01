@@ -410,10 +410,10 @@ Every core equation above is continuously verified against exact invariants in [
 ### Key Literature
 
 1. J. D. Jackson, *Classical Electrodynamics*, 3rd ed. (Wiley, 1998) — Ch. 14 (Liénard–Wiechert potentials, frequency-domain radiation integral, relativistic Larmor power).
-2. L. Allen, M. W. Beijersbergen, R. J. C. Spreeuw, and J. P. Woerdman, "Orbital angular momentum of light and the transformation of Laguerre-Gaussian laser modes," *Phys. Rev. A* **45**, 8185 (1992).
-3. S. V. Bulanov, T. Esirkepov, and T. Tajima, "Light intensification towards the Schwinger limit," *Phys. Rev. Lett.* **91**, 085001 (2003); S. V. Bulanov *et al.*, *Phys.-Usp.* **56**, 429 (2013) — Relativistic flying-mirror reflection and thin-sheet reflectivity.
-4. L.-X. Hu, T.-P. Yu, Z.-M. Sheng, J. Vieira, D.-B. Zou, Y. Yin, P. McKenna, and F.-Q. Shao, "Attosecond electron bunches from a nanofiber driven by Laguerre-Gaussian laser pulses," *Sci. Rep.* **8**, 7282 (2018) — LG field normalization and exact on-axis longitudinal fields.
-5. Z. Chen, S. Zheng, X. Lu, X. Wang, Y. Cai, C. Wang, M. Zheng, Y. Ai, Y. Leng, S. Xu, and D. Fan, "Non-collinear orbital angular momentum and linear momentum in oblique reflection from a relativistic flying mirror," *Sci. Rep.* **12**, 12524 (2022) — Relativistic reflection angles, Doppler shift, and pulse-front shear.
+2. L. Allen, M. W. Beijersbergen, R. J. C. Spreeuw, and J. P. Woerdman, "Orbital angular momentum of light and the transformation of Laguerre-Gaussian laser modes", *Phys. Rev. A* **45**, 8185 (1992).
+3. S. V. Bulanov, T. Esirkepov, and T. Tajima, "Light intensification towards the Schwinger limit", *Phys. Rev. Lett.* **91**, 085001 (2003); S. V. Bulanov *et al.*, *Phys.-Usp.* **56**, 429 (2013) — Relativistic flying-mirror reflection and thin-sheet reflectivity.
+4. L.-X. Hu, T.-P. Yu, Z.-M. Sheng, J. Vieira, D.-B. Zou, Y. Yin, P. McKenna, and F.-Q. Shao, "Attosecond electron bunches from a nanofiber driven by Laguerre-Gaussian laser pulses", *Sci. Rep.* **8**, 7282 (2018) — LG field normalization and exact on-axis longitudinal fields.
+5. W. Chen, X. Zhang, D. Xu, X. Guo, B. Shen, "Reflection of vortex beam from relativistic flying mirror", *Sci. Rep.* **12**, 12524 (2022) — Relativistic reflection angles, Doppler shift, and pulse-front shear.
 
 ### Module Cross-Reference
 
