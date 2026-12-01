@@ -100,8 +100,12 @@ def generate_extended_diagnostics(
     )
 
     print(f"Generated extended diagnostics in {resolved_output_dir}")
-    print(f"  Reflection angle theta_re = {summary_data['reflection_angle_deg']:.2f} deg")
-    print(f"  Pulse-front tilt phi     = {summary_data['pulse_front_tilt_angle_deg']:.2f} deg")
+    print(
+        f"  Reflection angle theta_re = {summary_data['reflection_angle_deg']:.2f} deg"
+    )
+    print(
+        f"  Pulse-front tilt phi     = {summary_data['pulse_front_tilt_angle_deg']:.2f} deg"
+    )
     print(
         f"  OAM non-collinearity Theta = {summary_data['noncollinearity_angle_deg']:.2f} deg "
         f"({summary_data['noncollinearity_angle_rad']:.4f} rad)"

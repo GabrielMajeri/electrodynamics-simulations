@@ -131,7 +131,9 @@ def test_nanofiber_wrapper_and_four_vectors() -> None:
     rng_a = np.random.default_rng(7)
     rng_b = np.random.default_rng(7)
 
-    pos_vol = generate_nanofiber_initial_positions(rng_a, 10.0, 50.0, 100, skin_depth=0.0)
+    pos_vol = generate_nanofiber_initial_positions(
+        rng_a, 10.0, 50.0, 100, skin_depth=0.0
+    )
     pos_ref = generate_initial_positions_in_nanofiber(rng_b, 10.0, 50.0, 100)
     np.testing.assert_allclose(pos_vol, pos_ref)
 

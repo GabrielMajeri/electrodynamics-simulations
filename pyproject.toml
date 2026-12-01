@@ -14,18 +14,19 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = [
-    "pytest>=8.0.0",
-]
+dev = ["pytest>=8.0.0", "ruff>=0.17.6"]
 
 [build-system]
-requires = ["uv_build>=0.11.28,<0.12"]
+requires = ["uv_build>=0.13.9,<0.14"]
 build-backend = "uv_build"
 
 [project.optional-dependencies]
 cpu = ["jax>=0.10.2"]
 rocm = ["jax[rocm7-local]>=0.10.2"]
 cu130 = ["jax[cuda13]>=0.10.2"]
+
+[tool.ruff]
+exclude = ["jax_cache", "old_codes", "runs"]
 
 [tool.uv]
 conflicts = [[{ extra = "cpu" }, { extra = "rocm" }, { extra = "cu130" }]]

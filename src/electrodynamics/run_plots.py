@@ -257,7 +257,9 @@ def plot_flying_mirror_run(
         if photon_energy_ev >= 100.0:
             energy_label = f"\\hbar\\omega_1={photon_energy_ev / 1000.0:.2f}\\,\\mathrm{{keV}}, \\lambda_1={reflected_wavelength_nm:.2f}\\,\\mathrm{{nm}}"
         else:
-            energy_label = f"\\lambda_1={reflected_wavelength_um:.3f}\\,\\mu\\mathrm{{m}}"
+            energy_label = (
+                f"\\lambda_1={reflected_wavelength_um:.3f}\\,\\mu\\mathrm{{m}}"
+            )
 
         fig = plt.figure(dpi=200)
         plot_detector_radiation_and_oam(
@@ -352,9 +354,7 @@ def plot_flying_mirror_run(
             generated.append(out_dir / f"electric_field_{comp}")
 
     if not generated:
-        raise FileNotFoundError(
-            f"No plottable simulation data found in '{run_dir}'."
-        )
+        raise FileNotFoundError(f"No plottable simulation data found in '{run_dir}'.")
     return generated
 
 
@@ -372,7 +372,9 @@ def plot_extended_oam_run(
     cfg = load_json(run_dir / "configuration.json")
 
     gamma = float(cfg["gamma"])
-    beta = float(cfg["beta"]) if "beta" in cfg else float(np.sqrt(1.0 - 1.0 / (gamma**2)))
+    beta = (
+        float(cfg["beta"]) if "beta" in cfg else float(np.sqrt(1.0 - 1.0 / (gamma**2)))
+    )
     theta_in_deg = float(cfg["incidence_angle_deg"])
     theta_in = float(cfg["incidence_angle_rad"])
 
@@ -410,7 +412,9 @@ def plot_extended_oam_run(
         style=resolved_style,
     )
     save_figure(
-        fig, out_dir / "extended_oam_vector_configuration", formats=resolved_style.formats
+        fig,
+        out_dir / "extended_oam_vector_configuration",
+        formats=resolved_style.formats,
     )
 
     # 2. Standalone parametric tilt curves
@@ -676,9 +680,7 @@ def plot_oam_transfer_run(
             generated.append(phase_stem)
 
     if not generated:
-        raise FileNotFoundError(
-            f"No plottable simulation data found in '{run_dir}'."
-        )
+        raise FileNotFoundError(f"No plottable simulation data found in '{run_dir}'.")
     return generated
 
 
@@ -1002,9 +1004,7 @@ def plot_nanofiber_run(
         default_spectrum_frequency=rad_freq,
     )
     if not generated:
-        raise FileNotFoundError(
-            f"No plottable simulation data found in '{run_dir}'."
-        )
+        raise FileNotFoundError(f"No plottable simulation data found in '{run_dir}'.")
     return generated
 
 
@@ -1033,7 +1033,5 @@ def plot_two_stage_run(
         default_spectrum_frequency=omega_high,
     )
     if not generated:
-        raise FileNotFoundError(
-            f"No plottable simulation data found in '{run_dir}'."
-        )
+        raise FileNotFoundError(f"No plottable simulation data found in '{run_dir}'.")
     return generated

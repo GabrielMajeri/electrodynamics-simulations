@@ -152,7 +152,10 @@ def _eval_orthonormal_lg_mode(
     r = np.hypot(x, y)
     phi = np.arctan2(y, x)
     abs_l = abs(l)
-    norm = math.sqrt(2.0 * math.factorial(p) / (math.pi * math.factorial(p + abs_l))) / waist
+    norm = (
+        math.sqrt(2.0 * math.factorial(p) / (math.pi * math.factorial(p + abs_l)))
+        / waist
+    )
     xi = 2.0 * (r / waist) ** 2
     return (
         norm
@@ -231,7 +234,9 @@ def test_disk_detector_quadrature_and_geometry(tmp_path: Path) -> None:
     )
     fwd_center = 300.0 * fwd_grid.normal_lab
     np.testing.assert_allclose(
-        (fwd_grid.lab_positions_flat - fwd_center) @ fwd_grid.normal_lab, 0.0, atol=1e-11
+        (fwd_grid.lab_positions_flat - fwd_center) @ fwd_grid.normal_lab,
+        0.0,
+        atol=1e-11,
     )
     np.testing.assert_allclose(fwd_grid.normal_local, [0.0, 0.0, 1.0])
 
@@ -241,7 +246,9 @@ def test_disk_detector_quadrature_and_geometry(tmp_path: Path) -> None:
     )
     rect_grid = build_detector_grid(rect_params, distance=100.0)
     assert not rect_grid.is_polar
-    np.testing.assert_allclose(np.sum(rect_grid.area_weights_2d), 40.0 * 30.0, rtol=1e-12)
+    np.testing.assert_allclose(
+        np.sum(rect_grid.area_weights_2d), 40.0 * 30.0, rtol=1e-12
+    )
     mask = circular_aperture_mask(rect_grid.local_coords_2d, radius=10.0)
     assert mask.shape == (33, 25)
     assert np.all(
@@ -267,7 +274,9 @@ def test_polar_oam_spectral_density_and_per_photon() -> None:
 
     for p, l in ((0, 0), (0, 1), (1, -2), (2, 3)):
         field = np.zeros((*grid.grid_shape, 3), dtype=np.complex128)
-        field[:, :, 0] = _eval_orthonormal_lg_mode(x, y, waist=4.0, p=p, l=l) * spherical_carrier
+        field[:, :, 0] = (
+            _eval_orthonormal_lg_mode(x, y, waist=4.0, p=p, l=l) * spherical_carrier
+        )
         dL_z = compute_detector_oam_spectral_density(grid, field, omega)
         oam_lab = compute_oam_per_photon(
             grid.local_coords_2d,
@@ -348,7 +357,12 @@ def test_disk_detector_plotting_smoke(tmp_path: Path) -> None:
         formats=("png", "pdf"),
         local_coords_2d=grid.local_coords_2d,
     )
-    for stem in ("electric_field_x", "electric_field_y", "electric_field_z", "electric_field_norm"):
+    for stem in (
+        "electric_field_x",
+        "electric_field_y",
+        "electric_field_z",
+        "electric_field_norm",
+    ):
         assert (tmp_path / f"{stem}.png").exists()
         assert (tmp_path / f"{stem}.pdf").exists()
 
