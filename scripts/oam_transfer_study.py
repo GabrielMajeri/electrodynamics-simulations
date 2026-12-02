@@ -63,6 +63,7 @@ from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import Polarizations
 from electrodynamics.pulse import PulseWithFlatPeakParameters
 from electrodynamics.run_plots import plot_oam_transfer_run
+from electrodynamics.scaling import check_regime_validity, format_regime_warnings
 from electrodynamics.serialization import (
     prepare_output_directory,
     resolve_existing_run_directory,
@@ -770,6 +771,25 @@ def main(
     )
     detector_positions = jnp.asarray(detector_grid.lab_positions_flat)
 
+    effective_bunch_radius = (
+        0.5 * laser_wavelength if target_type == "nanofiber" else disk_radius
+    )
+    effective_bunch_thickness = (
+        15.0 * laser_wavelength if target_type == "nanofiber" else 0.0
+    )
+    regime_validity = check_regime_validity(
+        laser_parameters,
+        gamma=gamma,
+        pulse_parameters=pulse_parameters,
+        bunch_radius=effective_bunch_radius,
+        bunch_thickness=effective_bunch_thickness,
+        num_electrons=num_electrons,
+        steps_per_period=100,
+        detector_distance=abs(z_distance),
+    )
+    if regime_validity.has_warnings:
+        print(f"[bold yellow]{format_regime_warnings(regime_validity)}[/bold yellow]")
+
     spectrum_measurement_position = jnp.array(
         (
             25 * laser_wavelength,
@@ -819,6 +839,7 @@ def main(
         "spectrum_measurement_position": spectrum_measurement_position,
         "spectrum_measurement_position_in_multiples_of_lambda": spectrum_measurement_position
         / laser_wavelength,
+        "regime_validity": regime_validity.to_summary_dict(),
     }
     save_json(output_directory / "configuration.json", configuration)
 

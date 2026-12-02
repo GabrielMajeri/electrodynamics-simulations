@@ -59,6 +59,7 @@ from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import get_polarization_by_name
 from electrodynamics.pulse import CosineSquaredPulseParameters
 from electrodynamics.run_plots import plot_flying_mirror_run
+from electrodynamics.scaling import check_regime_validity, format_regime_warnings
 from electrodynamics.serialization import (
     prepare_output_directory,
     resolve_existing_run_directory,
@@ -860,6 +861,21 @@ def main(
         f"span = {detector_width_m * 1e3:.3f} mm"
     )
 
+    regime_validity = check_regime_validity(
+        laser_parameters,
+        gamma=gamma,
+        pulse_parameters=pulse_parameters,
+        incidence_angle=incidence_angle,
+        bunch_radius=sheet_radius,
+        bunch_thickness=sheet_thickness,
+        num_electrons=num_electrons,
+        steps_per_period=steps_per_period,
+        detector_distance=detector_distance,
+        min_rayleighs=min_far_field_rayleighs,
+    )
+    if regime_validity.has_warnings:
+        print(f"[bold yellow]{format_regime_warnings(regime_validity)}[/bold yellow]")
+
     energy_quadrature = (
         build_frequency_quadrature(
             reflected_frequency,
@@ -952,6 +968,7 @@ def main(
         "time_end": integration_end_time,
         "time_delta": time_step,
         "spectrum_measurement_position": spectrum_measurement_position,
+        "regime_validity": regime_validity.to_summary_dict(),
     }
     save_json(output_directory / "configuration.json", configuration)
 

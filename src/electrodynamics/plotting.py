@@ -8,6 +8,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.colorbar import Colorbar
+from matplotlib.colors import LogNorm
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle, FancyArrowPatch
 from mpl_toolkits.mplot3d import Axes3D, proj3d
@@ -1865,3 +1866,272 @@ def plot_field_multipliers(
         legend=True,
     )
     fig.tight_layout()
+
+
+def plot_radiation_scaling_sweep(
+    fig: Figure,
+    x_values: np.ndarray,
+    sim_series: dict[str, np.ndarray],
+    paraxial_series: dict[str, np.ndarray] | None = None,
+    hankel_series: dict[str, np.ndarray] | None = None,
+    *,
+    x_label: str = "Parameter",
+    y_label: str = "Half-angle [mrad]",
+    title: str | None = None,
+    log_x: bool = True,
+    log_y: bool = True,
+    fit_annotation: str | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots measured vs. paraxial and 1D Hankel radiation-cone scaling across a sweep."
+    resolved_style = _resolve_style(style)
+    ax = fig.add_subplot()
+    _apply_titles(fig, ax, resolved_style, suptitle=title)
+
+    x_arr = np.asarray(x_values, dtype=np.float64)
+    colors = plt.rcParams["axes.prop_cycle"].by_key().get("color", ["C0", "C1", "C2"])
+
+    for idx, (label, y_sim) in enumerate(sim_series.items()):
+        color = colors[idx % len(colors)]
+        ax.plot(
+            x_arr,
+            np.asarray(y_sim, dtype=np.float64),
+            "o",
+            color=color,
+            markersize=6,
+            label=f"{label} (sim)",
+        )
+        if paraxial_series is not None and label in paraxial_series:
+            ax.plot(
+                x_arr,
+                np.asarray(paraxial_series[label], dtype=np.float64),
+                "--",
+                color=color,
+                linewidth=1.5,
+                label=f"{label} (paraxial)",
+            )
+        if hankel_series is not None and label in hankel_series:
+            ax.plot(
+                x_arr,
+                np.asarray(hankel_series[label], dtype=np.float64),
+                "-",
+                color=color,
+                linewidth=1.6,
+                alpha=0.85,
+                label=f"{label} (Hankel)",
+            )
+
+    if log_x and np.all(x_arr > 0.0):
+        ax.set_xscale("log")
+    if log_y and all(np.all(np.asarray(v) > 0.0) for v in sim_series.values()):
+        ax.set_yscale("log")
+
+    if fit_annotation and resolved_style.show_titles:
+        ax.text(
+            0.03,
+            0.04,
+            fit_annotation,
+            transform=ax.transAxes,
+            fontsize=8.5,
+            verticalalignment="bottom",
+            bbox={"boxstyle": "round", "facecolor": "white", "alpha": 0.85},
+        )
+
+    _apply_axis_chrome(
+        ax,
+        resolved_style,
+        xlabel=x_label,
+        ylabel=y_label,
+        grid=True,
+        grid_kwargs={"which": "both", "alpha": 0.35},
+        legend=True,
+        legend_kwargs={"fontsize": 8, "ncol": 2},
+    )
+    fig.tight_layout()
+
+
+def plot_cone_radial_cross_section(
+    fig: Figure,
+    sim_angles_mrad: np.ndarray,
+    sim_intensity: np.ndarray,
+    sim_cdf: np.ndarray,
+    *,
+    paraxial_angles_mrad: np.ndarray | None = None,
+    paraxial_intensity: np.ndarray | None = None,
+    paraxial_cdf: np.ndarray | None = None,
+    hankel_angles_mrad: np.ndarray | None = None,
+    hankel_intensity: np.ndarray | None = None,
+    hankel_cdf: np.ndarray | None = None,
+    title: str | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots normalized radial intensity (log scale) and cumulative encircled-energy CDF."
+    resolved_style = _resolve_style(style)
+    if resolved_style.show_titles and title:
+        fig.suptitle(title)
+
+    ax1 = fig.add_subplot(1, 2, 1)
+    ax2 = fig.add_subplot(1, 2, 2)
+
+    sim_ang = np.asarray(sim_angles_mrad, dtype=np.float64)
+    sim_int = np.asarray(sim_intensity, dtype=np.float64)
+    sim_peak = float(np.max(sim_int)) if np.max(sim_int) > 0.0 else 1.0
+    ax1.semilogy(
+        sim_ang,
+        np.maximum(sim_int / sim_peak, 1e-8),
+        "o-",
+        linewidth=1.5,
+        markersize=3.5,
+        label="Simulation",
+    )
+
+    if paraxial_angles_mrad is not None and paraxial_intensity is not None:
+        p_int = np.asarray(paraxial_intensity, dtype=np.float64)
+        p_peak = float(np.max(p_int)) if np.max(p_int) > 0.0 else 1.0
+        ax1.semilogy(
+            np.asarray(paraxial_angles_mrad, dtype=np.float64),
+            np.maximum(p_int / p_peak, 1e-8),
+            "--",
+            linewidth=1.5,
+            label="Paraxial",
+        )
+
+    if hankel_angles_mrad is not None and hankel_intensity is not None:
+        h_int = np.asarray(hankel_intensity, dtype=np.float64)
+        h_peak = float(np.max(h_int)) if np.max(h_int) > 0.0 else 1.0
+        ax1.semilogy(
+            np.asarray(hankel_angles_mrad, dtype=np.float64),
+            np.maximum(h_int / h_peak, 1e-8),
+            "-",
+            linewidth=1.6,
+            alpha=0.85,
+            label="1D Hankel",
+        )
+
+    ax1.set_ylim(1e-6, 1.8)
+    _apply_titles(fig, ax1, resolved_style, title="Normalized Radial Intensity")
+    _apply_axis_chrome(
+        ax1,
+        resolved_style,
+        xlabel="Polar angle $\\theta$ [mrad]",
+        ylabel="$I(\\theta) / I_{\\max}$",
+        grid=True,
+        grid_kwargs={"which": "both", "alpha": 0.35},
+        legend=True,
+    )
+
+    ax2.plot(
+        sim_ang,
+        np.asarray(sim_cdf, dtype=np.float64),
+        "o-",
+        linewidth=1.5,
+        markersize=3.5,
+        label="Simulation",
+    )
+    if paraxial_angles_mrad is not None and paraxial_cdf is not None:
+        ax2.plot(
+            np.asarray(paraxial_angles_mrad, dtype=np.float64),
+            np.asarray(paraxial_cdf, dtype=np.float64),
+            "--",
+            linewidth=1.5,
+            label="Paraxial",
+        )
+    if hankel_angles_mrad is not None and hankel_cdf is not None:
+        ax2.plot(
+            np.asarray(hankel_angles_mrad, dtype=np.float64),
+            np.asarray(hankel_cdf, dtype=np.float64),
+            "-",
+            linewidth=1.6,
+            alpha=0.85,
+            label="1D Hankel",
+        )
+
+    for level in (0.5, 0.9, 0.99):
+        ax2.axhline(level, color="gray", linestyle=":", linewidth=0.9, alpha=0.75)
+
+    ax2.set_ylim(0.0, 1.03)
+    _apply_titles(fig, ax2, resolved_style, title="Encircled Energy CDF")
+    _apply_axis_chrome(
+        ax2,
+        resolved_style,
+        xlabel="Polar angle $\\theta$ [mrad]",
+        ylabel="Encircled energy fraction $\\eta$",
+        grid=True,
+        grid_kwargs={"alpha": 0.35},
+        legend=True,
+    )
+    fig.tight_layout()
+
+
+def plot_detector_placement_nomogram(
+    fig: Figure,
+    gamma_values: np.ndarray,
+    w0_lambda_values: np.ndarray,
+    distance_m_grid: np.ndarray,
+    aperture_mm_grid: np.ndarray,
+    *,
+    title: str | None = None,
+    style: PlotStyle | None = None,
+) -> None:
+    "Plots 2-panel experimental detector distance [m] and aperture radius [mm] nomograms."
+    resolved_style = _resolve_style(style)
+    if resolved_style.show_titles and title:
+        fig.suptitle(title)
+
+    g_arr = np.asarray(gamma_values, dtype=np.float64)
+    w_arr = np.asarray(w0_lambda_values, dtype=np.float64)
+    dist_arr = np.asarray(distance_m_grid, dtype=np.float64)
+    ap_arr = np.asarray(aperture_mm_grid, dtype=np.float64)
+    G, W = np.meshgrid(g_arr, w_arr, indexing="ij")
+
+    ax1 = fig.add_subplot(1, 2, 1)
+    mesh1 = ax1.pcolormesh(
+        G,
+        W,
+        np.maximum(dist_arr, 1e-12),
+        shading="auto",
+        norm=LogNorm(
+            vmin=max(float(np.min(dist_arr)), 1e-12),
+            vmax=max(float(np.max(dist_arr)), 1e-11),
+        ),
+    )
+    _maybe_colorbar(fig, mesh1, resolved_style, ax=ax1, label="$R_{\\det}$ [m]")
+    if np.all(g_arr > 0.0):
+        ax1.set_xscale("log")
+    if np.all(w_arr > 0.0):
+        ax1.set_yscale("log")
+    _apply_titles(fig, ax1, resolved_style, title="Far-Field Detector Distance")
+    _apply_axis_chrome(
+        ax1,
+        resolved_style,
+        xlabel="Lorentz factor $\\gamma$",
+        ylabel="Laser waist $w_0 / \\lambda_0$",
+        grid=False,
+    )
+
+    ax2 = fig.add_subplot(1, 2, 2)
+    mesh2 = ax2.pcolormesh(
+        G,
+        W,
+        np.maximum(ap_arr, 1e-12),
+        shading="auto",
+        norm=LogNorm(
+            vmin=max(float(np.min(ap_arr)), 1e-12),
+            vmax=max(float(np.max(ap_arr)), 1e-11),
+        ),
+    )
+    _maybe_colorbar(fig, mesh2, resolved_style, ax=ax2, label="$R_{\\mathrm{ap}}$ [mm]")
+    if np.all(g_arr > 0.0):
+        ax2.set_xscale("log")
+    if np.all(w_arr > 0.0):
+        ax2.set_yscale("log")
+    _apply_titles(fig, ax2, resolved_style, title="Required Aperture Radius")
+    _apply_axis_chrome(
+        ax2,
+        resolved_style,
+        xlabel="Lorentz factor $\\gamma$",
+        ylabel="Laser waist $w_0 / \\lambda_0$",
+        grid=False,
+    )
+    fig.tight_layout()
+
