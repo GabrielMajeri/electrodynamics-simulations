@@ -10,6 +10,7 @@ from matplotlib.axes import Axes
 from matplotlib.colorbar import Colorbar
 from matplotlib.colors import LogNorm
 from matplotlib.figure import Figure
+from matplotlib.gridspec import GridSpec
 from matplotlib.patches import Circle, FancyArrowPatch
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 
@@ -2135,3 +2136,223 @@ def plot_detector_placement_nomogram(
     )
     fig.tight_layout()
 
+
+@dataclass(frozen=True)
+class RadialSpectrumData:
+    """Loaded radial-angular and frequency-resolved photon spectrum for one run."""
+
+    angles_rad: np.ndarray
+    frequencies: np.ndarray
+    d2N_domega_dOmega: np.ndarray
+    dN_domega: np.ndarray
+    omega_ref: float
+    theta_star: float
+    wavelength_label: str
+
+
+@dataclass(frozen=True)
+class RadialSpectrumPanel:
+    """Data and display metadata for a single radial-spectrum panel."""
+
+    primary: RadialSpectrumData
+    comparison: RadialSpectrumData | None = None
+    panel_label: str | None = None
+    omega_limits: tuple[float, float] | None = None
+    theta_limits: tuple[float, float] | None = None
+
+
+def plot_radial_spectrum_panels(
+    panels: Sequence[RadialSpectrumPanel],
+    *,
+    vmin: float = 1e-4,
+    vmax: float = 1.0,
+    cmap_name: str = "viridis",
+    style: PlotStyle | None = None,
+) -> Figure:
+    """Creates a two-part radial spectrum figure pairing normalized
+    ``d^2 N_gamma / (d omega d Omega)`` vs. ``(theta / theta_*, omega / omega_1)``
+    with its angularly integrated spectrum ``dN_gamma / d omega``.
+    """
+    if not panels:
+        raise ValueError("At least one panel must be provided.")
+    if vmin <= 0.0 or vmax <= vmin:
+        raise ValueError(f"Expected 0 < vmin < vmax, got vmin={vmin}, vmax={vmax}")
+
+    resolved_style = _resolve_style(style)
+    n_panels = len(panels)
+
+    base_cmap = plt.get_cmap(cmap_name)
+    cmap = base_cmap.with_extremes(under=base_cmap(0.0), bad=base_cmap(0.0))
+
+    fig_width = 4.15 * n_panels + (0.75 if resolved_style.show_colorbar else 0.2)
+    fig = plt.figure(figsize=(fig_width, 3.6), dpi=300)
+
+    if resolved_style.show_colorbar:
+        width_ratios = [1.0] * n_panels + [0.065]
+        outer_gs = GridSpec(
+            1,
+            n_panels + 1,
+            figure=fig,
+            width_ratios=width_ratios,
+            wspace=0.28,
+            left=0.07 if n_panels > 1 else 0.14,
+            right=0.92,
+            top=0.88,
+            bottom=0.16,
+        )
+    else:
+        outer_gs = GridSpec(
+            1,
+            n_panels,
+            figure=fig,
+            wspace=0.28,
+            left=0.07 if n_panels > 1 else 0.14,
+            right=0.97,
+            top=0.88,
+            bottom=0.16,
+        )
+
+    last_mesh = None
+    panel_axes_pairs: list[tuple[Axes, Axes, str | None]] = []
+
+    for idx, panel in enumerate(panels):
+        sub_gs = outer_gs[0, idx].subgridspec(
+            1, 2, width_ratios=[2.25, 1.0], wspace=0.05
+        )
+        ax_map = fig.add_subplot(sub_gs[0, 0])
+        ax_spec = fig.add_subplot(sub_gs[0, 1], sharey=ax_map)
+
+        primary = panel.primary
+        theta_norm = primary.angles_rad / primary.theta_star
+        omega_norm = primary.frequencies / primary.omega_ref
+
+        d2n = np.asarray(primary.d2N_domega_dOmega, dtype=np.float64)
+        peak_2d = float(np.nanmax(d2n)) if d2n.size > 0 else 0.0
+        d2n_norm = d2n / peak_2d if peak_2d > 0.0 else d2n
+        d2n_plot = np.where(d2n_norm > 0.0, d2n_norm, vmin * 0.1)
+
+        last_mesh = ax_map.pcolormesh(
+            theta_norm,
+            omega_norm,
+            d2n_plot.T,
+            cmap=cmap,
+            norm=LogNorm(vmin=vmin, vmax=vmax),
+            shading="auto",
+            rasterized=True,
+        )
+
+        ax_map.text(
+            0.96,
+            0.04,
+            r"$d^2 N_\gamma / d\omega\, d\Omega$",
+            transform=ax_map.transAxes,
+            ha="right",
+            va="bottom",
+            color="white",
+            fontsize=8.5,
+            bbox={
+                "facecolor": "black",
+                "alpha": 0.78,
+                "edgecolor": "none",
+                "pad": 2.0,
+            },
+        )
+
+        if panel.theta_limits is not None:
+            ax_map.set_xlim(*panel.theta_limits)
+        else:
+            ax_map.set_xlim(float(theta_norm[0]), float(theta_norm[-1]))
+
+        if panel.omega_limits is not None:
+            ax_map.set_ylim(*panel.omega_limits)
+        else:
+            ax_map.set_ylim(float(omega_norm[0]), float(omega_norm[-1]))
+
+        _apply_axis_chrome(
+            ax_map,
+            resolved_style,
+            xlabel=r"$\theta / \theta_*$",
+            ylabel=r"$\omega / \omega_1$",
+            grid=False,
+            legend=False,
+        )
+
+        dn = np.asarray(primary.dN_domega, dtype=np.float64)
+        peak_1d = float(np.nanmax(dn)) if dn.size > 0 else 0.0
+        dn_norm = dn / peak_1d if peak_1d > 0.0 else dn
+        ax_spec.plot(
+            dn_norm,
+            omega_norm,
+            color="black",
+            linestyle="-",
+            linewidth=1.25,
+            label=primary.wavelength_label,
+        )
+
+        if panel.comparison is not None:
+            cmp_data = panel.comparison
+            cmp_omega_norm = cmp_data.frequencies / cmp_data.omega_ref
+            cmp_dn = np.asarray(cmp_data.dN_domega, dtype=np.float64)
+            cmp_peak = float(np.nanmax(cmp_dn)) if cmp_dn.size > 0 else 0.0
+            cmp_dn_norm = cmp_dn / cmp_peak if cmp_peak > 0.0 else cmp_dn
+            ax_spec.plot(
+                cmp_dn_norm,
+                cmp_omega_norm,
+                color="tab:orange",
+                linestyle="--",
+                linewidth=1.15,
+                label=cmp_data.wavelength_label,
+            )
+
+        ax_spec.set_xlim(0.0, 1.08)
+        if resolved_style.show_ticks:
+            ax_spec.set_xticks([0.0, 1.0])
+            ax_spec.set_xticklabels(["0", "1"])
+        ax_spec.tick_params(axis="y", labelleft=False)
+
+        show_panel_legend = idx == 0 and panel.comparison is not None
+        _apply_axis_chrome(
+            ax_spec,
+            resolved_style,
+            xlabel=r"$dN_\gamma / d\omega$ [norm.]",
+            grid=False,
+            legend=show_panel_legend,
+            legend_kwargs={
+                "loc": "upper right",
+                "frameon": False,
+                "fontsize": 8.0,
+                "handlelength": 1.4,
+                "handletextpad": 0.4,
+                "borderaxespad": 0.3,
+            },
+        )
+        if not resolved_style.show_ticks:
+            ax_spec.set_xticks([])
+            ax_spec.set_yticks([])
+
+        panel_axes_pairs.append((ax_map, ax_spec, panel.panel_label))
+
+    if resolved_style.show_colorbar and last_mesh is not None:
+        cax = fig.add_subplot(outer_gs[0, -1])
+        fig.colorbar(last_mesh, cax=cax)
+        if not resolved_style.show_ticks:
+            cax.set_yticks([])
+
+    if resolved_style.show_titles:
+        fig.canvas.draw()
+        for ax_map, ax_spec, label in panel_axes_pairs:
+            if label:
+                pos_left = ax_map.get_position()
+                pos_right = ax_spec.get_position()
+                x_mid = 0.5 * (pos_left.x0 + pos_right.x1)
+                y_top = max(pos_left.y1, pos_right.y1) + 0.025
+                fig.text(
+                    x_mid,
+                    y_top,
+                    label,
+                    ha="center",
+                    va="bottom",
+                    fontsize=11.5,
+                )
+
+    return fig

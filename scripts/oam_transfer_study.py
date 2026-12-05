@@ -41,7 +41,9 @@ from electrodynamics.energy import (
     compute_factorized_detector_energy,
     compute_incident_beam_energy,
     compute_larmor_radiated_energy_step,
+    compute_radial_photon_spectrum,
     format_energy_transfer_report,
+    save_radial_spectrum,
 )
 from electrodynamics.fields import (
     compute_coherent_detector_fields_multifreq,
@@ -63,7 +65,11 @@ from electrodynamics.plotting import build_plot_style
 from electrodynamics.polarization import Polarizations
 from electrodynamics.pulse import PulseWithFlatPeakParameters
 from electrodynamics.run_plots import plot_oam_transfer_run
-from electrodynamics.scaling import check_regime_validity, format_regime_warnings
+from electrodynamics.scaling import (
+    check_regime_validity,
+    format_regime_warnings,
+    prepare_radial_spectrum_setup,
+)
 from electrodynamics.serialization import (
     prepare_output_directory,
     resolve_existing_run_directory,
@@ -83,12 +89,14 @@ type IterationState = tuple[
     jax.Array,
     jax.Array,
     jax.Array,
+    jax.Array,
+    jax.Array,
 ]
 
 
 @jax.shard_map(
-    in_specs=(P("i"),) * 2 + (None,) * 12,
-    out_specs=(P("i"),) * 7 + (P(), P()),
+    in_specs=(P("i"),) * 2 + (None,) * 14,
+    out_specs=(P("i"),) * 7 + (P(), P(), P(), P()),
 )
 def integrate_particles(
     initial_positions: jax.Array,
@@ -105,7 +113,11 @@ def integrate_particles(
     detector_parameters: jdc.Static[AnyDetectorParameters],
     detector_positions: jdc.Static[jax.Array],
     energy_frequencies: jdc.Static[jax.Array],
+    radial_positions: jdc.Static[jax.Array],
+    radial_frequencies: jdc.Static[jax.Array],
 ) -> tuple[
+    jax.Array,
+    jax.Array,
     jax.Array,
     jax.Array,
     jax.Array,
@@ -169,6 +181,22 @@ def integrate_particles(
         "i",
         to="varying",
     )
+    num_radial_points = len(radial_positions)
+    num_radial_frequencies = len(radial_frequencies)
+    radial_electric_field = jax.lax.pcast(
+        jnp.zeros(
+            shape=(num_radial_points, num_radial_frequencies, 3), dtype=jnp.complex128
+        ),
+        "i",
+        to="varying",
+    )
+    radial_magnetic_field = jax.lax.pcast(
+        jnp.zeros(
+            shape=(num_radial_points, num_radial_frequencies, 3), dtype=jnp.complex128
+        ),
+        "i",
+        to="varying",
+    )
 
     num_time_steps = int((end_time - start_time) / time_step) + 1
 
@@ -184,6 +212,8 @@ def integrate_particles(
             previous_larmor_energy,
             previous_detector_electric_field_mf,
             previous_detector_magnetic_field_mf,
+            previous_radial_electric_field,
+            previous_radial_magnetic_field,
         ) = u
 
         new_positions, new_momenta = integration_step_rk4(
@@ -264,6 +294,26 @@ def integrate_particles(
             new_detector_electric_field_mf = previous_detector_electric_field_mf
             new_detector_magnetic_field_mf = previous_detector_magnetic_field_mf
 
+        if num_radial_points > 0 and num_radial_frequencies > 0:
+            dE_rad, dB_rad = compute_coherent_detector_fields_multifreq(
+                new_positions,
+                new_momenta,
+                initial_positions,
+                radial_positions,
+                radial_frequencies,
+                is_lab_time=False,
+                initial_momentum=initial_momenta,
+            )
+            new_radial_electric_field = (
+                previous_radial_electric_field + time_step * dE_rad
+            )
+            new_radial_magnetic_field = (
+                previous_radial_magnetic_field + time_step * dB_rad
+            )
+        else:
+            new_radial_electric_field = previous_radial_electric_field
+            new_radial_magnetic_field = previous_radial_magnetic_field
+
         u_next = (
             proper_time + time_step,
             new_positions,
@@ -275,6 +325,8 @@ def integrate_particles(
             new_larmor_energy,
             new_detector_electric_field_mf,
             new_detector_magnetic_field_mf,
+            new_radial_electric_field,
+            new_radial_magnetic_field,
         )
         return u_next, None
 
@@ -290,6 +342,8 @@ def integrate_particles(
             larmor_energy,
             detector_electric_field_multifreq,
             detector_magnetic_field_multifreq,
+            radial_electric_field,
+            radial_magnetic_field,
         ),
         _,
     ) = jax.lax.scan(
@@ -305,6 +359,8 @@ def integrate_particles(
             larmor_energy,
             detector_electric_field_multifreq,
             detector_magnetic_field_multifreq,
+            radial_electric_field,
+            radial_magnetic_field,
         ),
         None,
         length=num_time_steps,
@@ -320,6 +376,8 @@ def integrate_particles(
         larmor_energy,
         jax.lax.psum(detector_electric_field_multifreq, "i"),
         jax.lax.psum(detector_magnetic_field_multifreq, "i"),
+        jax.lax.psum(radial_electric_field, "i"),
+        jax.lax.psum(radial_magnetic_field, "i"),
     )
 
 
@@ -340,6 +398,8 @@ class IntegrationResult:
     larmor_energy_per_particle: jax.Array
     detector_electric_field_multifreq: jax.Array
     detector_magnetic_field_multifreq: jax.Array
+    radial_electric_field: jax.Array
+    radial_magnetic_field: jax.Array
 
 
 def simulate_trajectories(
@@ -357,6 +417,8 @@ def simulate_trajectories(
     detector_parameters: jdc.Static[AnyDetectorParameters],
     detector_positions: jdc.Static[jax.Array],
     energy_frequencies: jax.Array,
+    radial_positions: jdc.Static[jax.Array],
+    radial_frequencies: jax.Array,
     batch_size: jdc.Static[int],
 ) -> IntegrationResult:
     print("Integrating trajectory for all particles and computing scattered field")
@@ -382,6 +444,12 @@ def simulate_trajectories(
     detector_magnetic_field_multifreq = jnp.zeros(
         (len(detector_positions), len(energy_frequencies), 3), dtype=jnp.complex128
     )
+    radial_electric_field = jnp.zeros(
+        (len(radial_positions), len(radial_frequencies), 3), dtype=jnp.complex128
+    )
+    radial_magnetic_field = jnp.zeros(
+        (len(radial_positions), len(radial_frequencies), 3), dtype=jnp.complex128
+    )
 
     for (
         index,
@@ -402,6 +470,8 @@ def simulate_trajectories(
             batch_larmor_energy,
             batch_detector_electric_field_mf,
             batch_detector_magnetic_field_mf,
+            batch_radial_electric_field,
+            batch_radial_magnetic_field,
         ) = integrate_particles(
             batch_positions,
             batch_momenta,
@@ -417,6 +487,8 @@ def simulate_trajectories(
             detector_parameters,
             detector_positions,
             energy_frequencies,
+            radial_positions,
+            radial_frequencies,
         )
 
         final_positions.append(batch_final_positions.block_until_ready())
@@ -440,6 +512,8 @@ def simulate_trajectories(
         detector_magnetic_field_multifreq += (
             batch_detector_magnetic_field_mf.block_until_ready()
         )
+        radial_electric_field += batch_radial_electric_field.block_until_ready()
+        radial_magnetic_field += batch_radial_magnetic_field.block_until_ready()
 
     return IntegrationResult(
         np.arange(start_time, end_time + 1e-10, time_step),
@@ -457,6 +531,8 @@ def simulate_trajectories(
         jnp.concatenate(larmor_energies),
         detector_electric_field_multifreq,
         detector_magnetic_field_multifreq,
+        radial_electric_field,
+        radial_magnetic_field,
     )
 
 
@@ -549,6 +625,49 @@ def main(
         str,
         typer.Option(help="Optional custom tag for the output directory under runs/"),
     ] = "",
+    save_radial_spectrum_flag: Annotated[
+        bool,
+        typer.Option(
+            "--save-radial-spectrum/--no-save-radial-spectrum",
+            help="Compute and save radially resolved frequency spectrum (radial_spectrum.npz)",
+        ),
+    ] = False,
+    radial_spectrum_num_angles: Annotated[
+        int,
+        typer.Option(
+            help="Number of radial observation angles saved when --save-radial-spectrum is enabled"
+        ),
+    ] = 64,
+    radial_spectrum_max_angle_theta_star: Annotated[
+        float | None,
+        typer.Option(
+            help="Max radial observation angle in units of theta_* = 2 / (k_{1,ref} w_0) (defaults to detector radius)"
+        ),
+    ] = None,
+    radial_spectrum_num_frequencies: Annotated[
+        int | None,
+        typer.Option(
+            help="Number of frequency points for --save-radial-spectrum (defaults to 256)"
+        ),
+    ] = None,
+    radial_spectrum_min_omega_ratio: Annotated[
+        float | None,
+        typer.Option(
+            help="Lower frequency bound in units of dressed omega_1 for --save-radial-spectrum"
+        ),
+    ] = None,
+    radial_spectrum_max_omega_ratio: Annotated[
+        float | None,
+        typer.Option(
+            help="Upper frequency bound in units of dressed omega_1 for --save-radial-spectrum"
+        ),
+    ] = None,
+    radial_spectrum_azimuth_deg: Annotated[
+        float,
+        typer.Option(
+            help="Detector azimuthal angle (deg) along which to sample the radial spectrum"
+        ),
+    ] = 0.0,
     plot_only: Annotated[
         bool,
         typer.Option(
@@ -650,7 +769,10 @@ def main(
             run_tag=run_tag,
         )
         generated = plot_oam_transfer_run(
-            target_run_dir, output_dir=plot_output_dir, style=plot_style
+            target_run_dir,
+            output_dir=plot_output_dir,
+            style=plot_style,
+            include_radial_spectrum=save_radial_spectrum_flag,
         )
         destination = target_run_dir if plot_output_dir is None else plot_output_dir
         print(
@@ -744,7 +866,8 @@ def main(
     integration_end_time = (
         10 * tau_0 + peak_duration_periods * tau_0
     ) / stretching_factor
-    time_step = ((2 * pi) / laser_frequency) / 100 / stretching_factor
+    steps_per_period = 100
+    time_step = ((2 * pi) / laser_frequency) / steps_per_period / stretching_factor
 
     print(
         f"Integrating from t = {integration_start_time} to t = {integration_end_time}, with a time step of dt = {time_step}"
@@ -784,7 +907,7 @@ def main(
         bunch_radius=effective_bunch_radius,
         bunch_thickness=effective_bunch_thickness,
         num_electrons=num_electrons,
-        steps_per_period=100,
+        steps_per_period=steps_per_period,
         detector_distance=abs(z_distance),
     )
     if regime_validity.has_warnings:
@@ -813,6 +936,31 @@ def main(
         else jnp.zeros((0,), dtype=jnp.float64)
     )
 
+    default_spectrum_frequencies = np.linspace(
+        central_frequency - frequency_width / 2,
+        central_frequency + frequency_width / 2,
+        num_frequencies,
+    )
+    radial_setup = prepare_radial_spectrum_setup(
+        laser_parameters,
+        gamma,
+        abs(z_distance),
+        default_max_radius=0.5 * 10 * 75 * laser_wavelength,
+        default_frequencies=default_spectrum_frequencies,
+        incidence_angle=0.0,
+        reflection_angle=0.0,
+        direction=-1,
+        enabled=save_radial_spectrum_flag,
+        num_angles=radial_spectrum_num_angles,
+        max_angle_theta_star=radial_spectrum_max_angle_theta_star,
+        num_frequencies=radial_spectrum_num_frequencies,
+        min_omega_ratio=radial_spectrum_min_omega_ratio,
+        max_omega_ratio=radial_spectrum_max_omega_ratio,
+        azimuth_deg=radial_spectrum_azimuth_deg,
+    )
+    radial_positions_jnp = jnp.asarray(radial_setup.lab_positions)
+    radial_frequencies_jnp = jnp.asarray(radial_setup.frequencies)
+
     output_directory = prepare_output_directory(
         "oam_transfer", run_datetime, overwrite=overwrite, run_tag=run_tag
     )
@@ -834,6 +982,9 @@ def main(
         "detector_parameters": detector_parameters,
         "energy_num_frequencies": energy_num_frequencies,
         "energy_bandwidth_fraction": energy_bandwidth_fraction,
+        "radial_spectrum_saved": save_radial_spectrum_flag,
+        "radial_spectrum_omega_1_au": radial_setup.omega_1,
+        "radial_spectrum_theta_star_rad": radial_setup.theta_star,
         "physical_electrons": physical_electrons,
         "physical_bunch_charge_pc": physical_bunch_charge_pc,
         "spectrum_measurement_position": spectrum_measurement_position,
@@ -861,6 +1012,8 @@ def main(
         detector_parameters,
         detector_positions,
         energy_frequencies_jnp,
+        radial_positions_jnp,
+        radial_frequencies_jnp,
         batch_size,
     )
 
@@ -896,9 +1049,24 @@ def main(
     np.save(output_directory / "detector_magnetic_field.npy", detector_magnetic_field)
     np.save(output_directory / "detector_dL_z.npy", dL_z)
 
+    if radial_setup.enabled and radial_setup.radial_line is not None:
+        radial_result = compute_radial_photon_spectrum(
+            np.asarray(result.radial_electric_field),
+            np.asarray(result.radial_magnetic_field),
+            radial_setup.radial_line,
+            radial_setup.frequencies,
+            omega_1=radial_setup.omega_1,
+            theta_star=radial_setup.theta_star,
+            reflection_angle=0.0,
+        )
+        save_radial_spectrum(output_directory / "radial_spectrum.npz", radial_result)
+
     print("Plotting results")
     plot_oam_transfer_run(
-        output_directory, output_dir=plot_output_dir, style=plot_style
+        output_directory,
+        output_dir=plot_output_dir,
+        style=plot_style,
+        include_radial_spectrum=save_radial_spectrum_flag,
     )
     detector_spectral_energy = compute_detector_spectral_energy(
         detector_electric_field,

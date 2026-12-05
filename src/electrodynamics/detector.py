@@ -88,6 +88,20 @@ class DetectorGrid:
         return self.parameters.reshape_to_grid(array)
 
 
+@dataclass(frozen=True)
+class RadialLineGrid:
+    """1D radial line of detector points from the beam axis out to ``max_radius``."""
+
+    radii: np.ndarray
+    angles_rad: np.ndarray
+    distance: float
+    azimuth_rad: float
+    lab_positions: np.ndarray
+    local_coords: np.ndarray
+    normal_lab: np.ndarray
+    normal_local: np.ndarray
+
+
 def create_detector_parameters(
     shape: DetectorShape,
     span: float,
@@ -249,6 +263,41 @@ def initialize_detector_positions(
     return positions_arr
 
 
+def _local_xy_to_detector_coords(
+    grid_x: np.ndarray,
+    grid_y: np.ndarray,
+    distance: float,
+    reflection_angle: float = 0.0,
+    direction: int = -1,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Transforms local transverse detector coordinates ``(grid_x, grid_y)`` into
+    ``(lab_positions, local_coords, normal_lab, normal_local)``.
+    """
+    if direction not in (-1, 1):
+        raise ValueError(f"direction must be -1 or 1, got {direction}")
+    dist = abs(distance)
+    grid_z = np.full_like(grid_x, direction * dist)
+    local_coords = np.stack((grid_x, grid_y, grid_z), axis=-1)
+    normal_local = np.array([0.0, 0.0, float(direction)], dtype=np.float64)
+
+    if np.isclose(reflection_angle, 0.0):
+        return local_coords, local_coords, normal_local.copy(), normal_local
+
+    cos_r = np.cos(reflection_angle)
+    sin_r = np.sin(reflection_angle)
+    lab_x = dist * sin_r + grid_x * cos_r
+    lab_y = grid_y
+    if direction == -1:
+        lab_z = -dist * cos_r + grid_x * sin_r
+        normal_lab = np.array([sin_r, 0.0, -cos_r], dtype=np.float64)
+    else:
+        lab_z = dist * cos_r - grid_x * sin_r
+        normal_lab = np.array([sin_r, 0.0, cos_r], dtype=np.float64)
+
+    lab_coords = np.stack((lab_x, lab_y, lab_z), axis=-1)
+    return lab_coords, local_coords, normal_lab, normal_local
+
+
 def initialize_detector_positions_reflected(
     parameters: AnyDetectorParameters,
     distance: float,
@@ -268,25 +317,14 @@ def initialize_detector_positions_reflected(
         `local_coords_2d` has shape `(N1, N2, 3)` with `(x'_d, y'_d, -distance)`.
     """
     grid_x, grid_y = _create_detector_xy_grid(parameters)
-    grid_z = np.full_like(grid_x, -abs(distance))
-
-    local_coords_2d = np.stack((grid_x, grid_y, grid_z), axis=-1)
-
-    if np.isclose(reflection_angle, 0.0):
-        return local_coords_2d.reshape(-1, 3), local_coords_2d
-
-    cos_r = np.cos(reflection_angle)
-    sin_r = np.sin(reflection_angle)
-    dist = abs(distance)
-
-    # Center of detector is at dist * (sin_r, 0, -cos_r)
-    # Transverse axes on detector: e_x' = (cos_r, 0, sin_r), e_y' = (0, 1, 0)
-    lab_x = dist * sin_r + grid_x * cos_r
-    lab_y = grid_y
-    lab_z = -dist * cos_r + grid_x * sin_r
-
-    lab_positions_flat = np.stack((lab_x, lab_y, lab_z), axis=-1).reshape(-1, 3)
-    return lab_positions_flat, local_coords_2d
+    lab_coords, local_coords_2d, _, _ = _local_xy_to_detector_coords(
+        grid_x,
+        grid_y,
+        distance=distance,
+        reflection_angle=reflection_angle,
+        direction=-1,
+    )
+    return lab_coords.reshape(-1, 3), local_coords_2d
 
 
 def build_detector_grid(
@@ -311,47 +349,65 @@ def build_detector_grid(
         raise ValueError(f"distance must be positive, got {distance}")
 
     area_weights_2d = compute_detector_area_weights(parameters)
-
-    if direction == -1:
-        lab_positions_flat, local_coords_2d = initialize_detector_positions_reflected(
-            parameters, distance=distance, reflection_angle=reflection_angle
-        )
-        normal_local = np.array([0.0, 0.0, -1.0], dtype=np.float64)
-        normal_lab = np.array(
-            [np.sin(reflection_angle), 0.0, -np.cos(reflection_angle)], dtype=np.float64
-        )
-        return DetectorGrid(
-            parameters=parameters,
-            lab_positions_flat=lab_positions_flat,
-            local_coords_2d=local_coords_2d,
-            area_weights_2d=area_weights_2d,
-            normal_lab=normal_lab,
-            normal_local=normal_local,
-        )
-
     grid_x, grid_y = _create_detector_xy_grid(parameters)
-    dist = abs(distance)
-    grid_z = np.full_like(grid_x, dist)
-    local_coords_2d = np.stack((grid_x, grid_y, grid_z), axis=-1)
-    normal_local = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-
-    if np.isclose(reflection_angle, 0.0):
-        lab_positions_flat = local_coords_2d.reshape(-1, 3)
-        normal_lab = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    else:
-        cos_r = np.cos(reflection_angle)
-        sin_r = np.sin(reflection_angle)
-        lab_x = dist * sin_r + grid_x * cos_r
-        lab_y = grid_y
-        lab_z = dist * cos_r - grid_x * sin_r
-        lab_positions_flat = np.stack((lab_x, lab_y, lab_z), axis=-1).reshape(-1, 3)
-        normal_lab = np.array([sin_r, 0.0, cos_r], dtype=np.float64)
-
+    lab_coords, local_coords_2d, normal_lab, normal_local = (
+        _local_xy_to_detector_coords(
+            grid_x,
+            grid_y,
+            distance=distance,
+            reflection_angle=reflection_angle,
+            direction=direction,
+        )
+    )
     return DetectorGrid(
         parameters=parameters,
-        lab_positions_flat=lab_positions_flat,
+        lab_positions_flat=lab_coords.reshape(-1, 3),
         local_coords_2d=local_coords_2d,
         area_weights_2d=area_weights_2d,
+        normal_lab=normal_lab,
+        normal_local=normal_local,
+    )
+
+
+def build_radial_detector_line(
+    max_radius: float,
+    distance: float,
+    num_angles: int,
+    *,
+    reflection_angle: float = 0.0,
+    azimuth_rad: float = 0.0,
+    direction: int = -1,
+) -> RadialLineGrid:
+    """Builds a 1D radial line of detector positions from ``r = 0`` to ``max_radius``
+    at azimuthal angle ``azimuth_rad`` on the detector screen.
+    """
+    if max_radius <= 0.0:
+        raise ValueError(f"max_radius must be positive, got {max_radius}")
+    if distance <= 0.0:
+        raise ValueError(f"distance must be positive, got {distance}")
+    if num_angles < 2:
+        raise ValueError(f"num_angles must be >= 2, got {num_angles}")
+
+    radii = np.linspace(0.0, float(max_radius), num_angles, dtype=np.float64)
+    angles_rad = np.arctan2(radii, float(distance))
+    grid_x = radii * np.cos(azimuth_rad)
+    grid_y = radii * np.sin(azimuth_rad)
+    lab_positions, local_coords, normal_lab, normal_local = (
+        _local_xy_to_detector_coords(
+            grid_x,
+            grid_y,
+            distance=distance,
+            reflection_angle=reflection_angle,
+            direction=direction,
+        )
+    )
+    return RadialLineGrid(
+        radii=radii,
+        angles_rad=angles_rad,
+        distance=float(distance),
+        azimuth_rad=float(azimuth_rad),
+        lab_positions=lab_positions,
+        local_coords=local_coords,
         normal_lab=normal_lab,
         normal_local=normal_local,
     )

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from math import cos, exp, factorial, pi, sin, sqrt
+from pathlib import Path
 from typing import Any
 
 import jax
@@ -26,8 +27,10 @@ from electrodynamics.constants import (
 )
 from electrodynamics.detector import (
     DiskDetectorParameters,
+    RadialLineGrid,
     compute_detector_area_weights,
     initialize_detector_positions_negative_z,
+    project_fields_to_detector_frame,
 )
 from electrodynamics.fields import (
     compute_acceleration_of_charged_particle_in_em_field,
@@ -1367,3 +1370,105 @@ def format_energy_transfer_report(
         )
 
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class RadialSpectrumResult:
+    """Radially and spectrally resolved coherent photon emission along a detector ray."""
+
+    radii: np.ndarray
+    angles_rad: np.ndarray
+    frequencies: np.ndarray
+    electric_field_local: np.ndarray
+    magnetic_field_local: np.ndarray
+    d2U_domega_dA: np.ndarray
+    d2N_domega_dOmega: np.ndarray
+    dN_domega: np.ndarray
+    detector_distance: float
+    omega_1: float
+    theta_star: float
+    azimuth_deg: float
+
+
+def compute_radial_photon_spectrum(
+    electric_field_lab: np.ndarray,
+    magnetic_field_lab: np.ndarray,
+    radial_line: RadialLineGrid,
+    frequencies: np.ndarray,
+    *,
+    omega_1: float,
+    theta_star: float,
+    reflection_angle: float = 0.0,
+) -> RadialSpectrumResult:
+    """Computes ``d^2 U / (d omega dA)``, ``d^2 N_gamma / (d omega dOmega)``, and
+    the axisymmetric angular integral ``dN_gamma / d omega`` from lab-frame
+    multi-frequency fields evaluated along ``radial_line``.
+    """
+    freqs = np.asarray(frequencies, dtype=np.float64)
+    E_lab = np.asarray(electric_field_lab)
+    B_lab = np.asarray(magnetic_field_lab)
+    expected = (len(radial_line.radii), len(freqs), 3)
+    if E_lab.shape != expected or B_lab.shape != expected:
+        raise ValueError(
+            f"Expected radial field shapes {expected}, got E={E_lab.shape}, B={B_lab.shape}"
+        )
+
+    E_local, B_local = project_fields_to_detector_frame(
+        E_lab, B_lab, reflection_angle=reflection_angle
+    )
+    d2U_domega_dA = compute_spectral_energy_flux(
+        E_local, B_local, normal_vector=radial_line.normal_local
+    )
+    d2U_domega_dA = np.maximum(d2U_domega_dA, 0.0)
+
+    r_sq = np.sum(radial_line.local_coords**2, axis=-1)
+    r_norm = np.sqrt(r_sq)
+    cos_theta = np.where(
+        r_norm > 0.0, np.abs(radial_line.local_coords[:, 2]) / r_norm, 1.0
+    )
+    geom_factor = (r_sq / np.maximum(cos_theta, 1e-12))[:, None]
+    d2N_domega_dOmega = (geom_factor / freqs[None, :]) * d2U_domega_dA
+
+    dN_domega = np.asarray(
+        2.0
+        * pi
+        * np.trapezoid(
+            d2N_domega_dOmega * np.sin(radial_line.angles_rad)[:, None],
+            radial_line.angles_rad,
+            axis=0,
+        )
+    )
+
+    return RadialSpectrumResult(
+        radii=radial_line.radii,
+        angles_rad=radial_line.angles_rad,
+        frequencies=freqs,
+        electric_field_local=E_local,
+        magnetic_field_local=B_local,
+        d2U_domega_dA=d2U_domega_dA,
+        d2N_domega_dOmega=d2N_domega_dOmega,
+        dN_domega=dN_domega,
+        detector_distance=radial_line.distance,
+        omega_1=float(omega_1),
+        theta_star=float(theta_star),
+        azimuth_deg=float(np.degrees(radial_line.azimuth_rad)),
+    )
+
+
+def save_radial_spectrum(path: Path, result: RadialSpectrumResult) -> None:
+    """Saves radial-line multi-frequency spectrum arrays to ``path`` (``radial_spectrum.npz``)."""
+    np.savez(
+        path,
+        radii=result.radii,
+        angles_rad=result.angles_rad,
+        frequencies=result.frequencies,
+        electric_field=result.electric_field_local,
+        magnetic_field=result.magnetic_field_local,
+        d2U_domega_dA=result.d2U_domega_dA,
+        d2N_domega_dOmega=result.d2N_domega_dOmega,
+        dN_domega=result.dN_domega,
+        detector_distance=np.float64(result.detector_distance),
+        omega_1=np.float64(result.omega_1),
+        theta_star=np.float64(result.theta_star),
+        azimuth_deg=np.float64(result.azimuth_deg),
+    )

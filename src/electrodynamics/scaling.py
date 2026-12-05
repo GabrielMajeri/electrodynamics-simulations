@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from math import atan, cos, exp, factorial, inf, isclose, pi, sin, sqrt, tan
+from math import atan, cos, exp, factorial, inf, isclose, pi, radians, sin, sqrt, tan
 from typing import Any, Literal
 
 import numpy as np
@@ -23,8 +23,10 @@ from electrodynamics.detector import (
     DetectorParameters,
     DetectorShape,
     DiskDetectorParameters,
+    RadialLineGrid,
     RadialSampling,
     build_detector_grid,
+    build_radial_detector_line,
 )
 from electrodynamics.energy import (
     compute_pulse_energy_integral,
@@ -1606,11 +1608,7 @@ def check_regime_validity(
 
     if bunch_thickness > 0.0:
         k_1 = (2.0 * pi) / paraxial.wavelength_1
-        q_z0 = (
-            k_1
-            * (cos_in + cos(paraxial.reflection_angle))
-            / (1.0 + beta * cos_in)
-        )
+        q_z0 = k_1 * (cos_in + cos(paraxial.reflection_angle)) / (1.0 + beta * cos_in)
         long_mismatch = q_z0 * bunch_thickness
     else:
         long_mismatch = 0.0
@@ -1746,7 +1744,10 @@ def check_regime_validity(
             )
         )
 
-    if detector_distance is not None and detector_distance < min_rayleighs * paraxial.rayleigh_range_1 * 0.99:
+    if (
+        detector_distance is not None
+        and detector_distance < min_rayleighs * paraxial.rayleigh_range_1 * 0.99
+    ):
         warnings_list.append(
             RegimeWarning(
                 code="near_field_detector",
@@ -1781,3 +1782,117 @@ def format_regime_warnings(report: RegimeValidityReport) -> str:
         tag = "CRITICAL" if warn.severity == "critical" else "WARNING"
         lines.append(f"  [{tag}:{warn.code}] {warn.message}")
     return "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class RadialSpectrumSetup:
+    """Resolved radial-line detector coordinates, frequency grid, and dressed
+    reference scales ``(omega_1, theta_star)``.
+    """
+
+    enabled: bool
+    omega_1: float
+    theta_star: float
+    radial_line: RadialLineGrid | None
+    lab_positions: np.ndarray
+    frequencies: np.ndarray
+
+
+def prepare_radial_spectrum_setup(
+    laser_parameters: GaussianBeamParameters | LaguerreGaussBeamParameters,
+    gamma: float,
+    detector_distance: float,
+    default_max_radius: float,
+    default_frequencies: np.ndarray,
+    *,
+    incidence_angle: float = 0.0,
+    reflection_angle: float = 0.0,
+    direction: int = -1,
+    enabled: bool = False,
+    num_angles: int = 64,
+    max_angle_theta_star: float | None = None,
+    num_frequencies: int | None = None,
+    min_omega_ratio: float | None = None,
+    max_omega_ratio: float | None = None,
+    azimuth_deg: float = 0.0,
+) -> RadialSpectrumSetup:
+    """Builds the radial-line detector geometry and frequency grid for saving
+    ``radial_spectrum.npz`` with dressed ``omega_1`` and ``theta_* = 2 / (k_{1,ref} w_0)``.
+    """
+    paraxial = compute_paraxial_scaling(
+        laser_parameters,
+        gamma,
+        incidence_angle=incidence_angle,
+    )
+    omega_1_ref = paraxial.omega_1
+    theta_star = paraxial.theta_0
+
+    if not enabled:
+        return RadialSpectrumSetup(
+            enabled=False,
+            omega_1=omega_1_ref,
+            theta_star=theta_star,
+            radial_line=None,
+            lab_positions=np.zeros((0, 3), dtype=np.float64),
+            frequencies=np.zeros((0,), dtype=np.float64),
+        )
+
+    if max_angle_theta_star is not None:
+        if max_angle_theta_star <= 0.0:
+            raise ValueError(
+                f"max_angle_theta_star must be positive, got {max_angle_theta_star}"
+            )
+        max_angle_rad = max_angle_theta_star * theta_star
+        if max_angle_rad >= 0.5 * pi:
+            raise ValueError(
+                f"Requested max radial angle {max_angle_rad:.3f} rad >= pi/2 cannot lie on a flat screen."
+            )
+        max_radius = detector_distance * tan(max_angle_rad)
+    else:
+        max_radius = float(default_max_radius)
+
+    radial_line = build_radial_detector_line(
+        max_radius=max_radius,
+        distance=detector_distance,
+        num_angles=num_angles,
+        reflection_angle=reflection_angle,
+        azimuth_rad=radians(azimuth_deg),
+        direction=direction,
+    )
+
+    default_freqs = np.asarray(default_frequencies, dtype=np.float64)
+    n_freq = len(default_freqs) if num_frequencies is None else num_frequencies
+    if n_freq < 2:
+        raise ValueError(f"radial spectrum num_frequencies must be >= 2, got {n_freq}")
+
+    if min_omega_ratio is not None or max_omega_ratio is not None:
+        w_min = (
+            min_omega_ratio * omega_1_ref
+            if min_omega_ratio is not None
+            else float(default_freqs[0])
+        )
+        w_max = (
+            max_omega_ratio * omega_1_ref
+            if max_omega_ratio is not None
+            else float(default_freqs[-1])
+        )
+        if w_min <= 0.0 or w_max <= w_min:
+            raise ValueError(
+                f"Expected 0 < min_omega < max_omega, got ({w_min}, {w_max})"
+            )
+        radial_frequencies = np.linspace(w_min, w_max, n_freq, dtype=np.float64)
+    elif num_frequencies is not None:
+        radial_frequencies = np.linspace(
+            float(default_freqs[0]), float(default_freqs[-1]), n_freq, dtype=np.float64
+        )
+    else:
+        radial_frequencies = default_freqs.copy()
+
+    return RadialSpectrumSetup(
+        enabled=True,
+        omega_1=omega_1_ref,
+        theta_star=theta_star,
+        radial_line=radial_line,
+        lab_positions=radial_line.lab_positions,
+        frequencies=radial_frequencies,
+    )
