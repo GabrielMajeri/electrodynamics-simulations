@@ -545,6 +545,28 @@ def _eval_transverse_mode_intensity_normalized(
     return ((w_0 / w_z) ** 2) * np.exp(-2.0 * r_over_w_sq)
 
 
+def compute_beam_transverse_intensity_normalized(
+    laser_parameters: AnyLaserParameters,
+    x: np.ndarray,
+    y: np.ndarray,
+    z: np.ndarray | float = 0.0,
+) -> np.ndarray:
+    """Evaluates normalized transverse cycle-averaged intensity ``|u(x, y, z)|^2 / E_0^2``
+    for ``LaguerreGaussBeamParameters``, ``GaussianBeamParameters``, or plane-wave
+    ``LaserParameters`` (uniform ``1.0``).
+    """
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    z_arr = np.broadcast_to(np.asarray(z, dtype=np.float64), x_arr.shape)
+    if isinstance(
+        laser_parameters, (GaussianBeamParameters, LaguerreGaussBeamParameters)
+    ):
+        return _eval_transverse_mode_intensity_normalized(
+            laser_parameters, x_arr, y_arr, z_arr
+        )
+    return np.ones_like(x_arr, dtype=np.float64)
+
+
 def compute_incident_beam_interception_fraction(
     laser_parameters: GaussianBeamParameters | LaguerreGaussBeamParameters,
     aperture_radius: float,

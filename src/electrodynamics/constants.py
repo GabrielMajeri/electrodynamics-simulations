@@ -34,6 +34,11 @@ HARTREE_TO_JOULES: float = 4.3597447222060e-18
 ELEMENTARY_CHARGE_C: float = 1.602176634e-19
 "Elementary charge (1 atomic unit of charge), in coulombs."
 
+AU_INTENSITY_TO_W_CM2: float = (
+    HARTREE_TO_JOULES / (BOHR_RADIUS_M**2 * ATOMIC_TIME_S)
+) * 1e-4
+"Conversion factor from atomic units of intensity ($E_h / (a_0^2 t_{\\mathrm{au}})$) to $\\mathrm{W/cm^2}$."
+
 
 def au_length_to_meters(length_au: float) -> float:
     "Converts a length from atomic units (Bohr radii) to meters."
@@ -53,3 +58,8 @@ def au_energy_to_joules(energy_au: float) -> float:
 def au_energy_to_ev(energy_au: float) -> float:
     "Converts an energy from Hartree atomic units to electronvolts (eV)."
     return float(energy_au * HARTREE_TO_EV)
+
+
+def au_intensity_to_w_cm2(intensity_au: float) -> float:
+    "Converts an intensity from atomic units to $\\mathrm{W/cm^2}$."
+    return float(intensity_au * AU_INTENSITY_TO_W_CM2)

@@ -28,6 +28,7 @@ from electrodynamics.fields import (
     compute_relativistic_reflection_parameters,
 )
 from electrodynamics.plotting import (
+    EffectiveIntensityPlotData,
     PlotStyle,
     RadialSpectrumData,
     RadialSpectrumPanel,
@@ -38,9 +39,12 @@ from electrodynamics.plotting import (
     plot_detector_radiation_and_oam,
     plot_detector_transverse_oam_density,
     plot_detector_vortex_phase,
+    plot_effective_intensity_overview,
+    plot_electron_intensity_distribution,
     plot_experimental_setup,
     plot_field_multipliers,
     plot_final_momentum_distribution,
+    plot_incoming_laser_profile,
     plot_laser_pulse_envelope,
     plot_oam_noncollinearity_tilt_curves,
     plot_oam_noncollinearity_vector_diagram,
@@ -386,7 +390,7 @@ def _load_from_radial_npz(
         elif "dU_domega" in keys:
             dN = np.asarray(data["dU_domega"], dtype=np.float64) / frequencies
         else:
-            dN = (
+            dN = np.asarray(
                 2.0
                 * pi
                 * np.trapezoid(d2N * np.sin(angles_rad)[:, None], angles_rad, axis=0)
@@ -476,6 +480,7 @@ def load_radial_spectrum_from_run(
             if weights_path.is_file()
             else infer_detector_area_weights(local_coords_2d, det_params)
         )
+        assert area_weights is not None
 
         d2U_domega_dA, d2N_grid = _compute_flux_to_photon_solid_angle(
             E_mf,
@@ -1356,6 +1361,7 @@ def _plot_nanofiber_common(
 
     if pos_path.exists() and det_E_path.exists() and det_dLz_path.exists():
         det_pos_2d = np.load(pos_path)
+        assert isinstance(det_pos_2d, np.ndarray)
         det_E_2d = np.load(det_E_path)
         dL_z = np.load(det_dLz_path)
         det_params = (
@@ -1486,4 +1492,92 @@ def plot_two_stage_run(
     )
     if not generated:
         raise FileNotFoundError(f"No plottable simulation data found in '{run_dir}'.")
+    return generated
+
+
+def plot_effective_intensity_run(
+    run_dir: Path,
+    output_dir: Path | None = None,
+    style: PlotStyle | None = None,
+    *,
+    num_bins: int = 60,
+) -> list[Path]:
+    """Generates incoming laser profile and electron intensity distribution plots
+    from a saved ``effective_laser_intensity`` run directory.
+    """
+    resolved_style = _resolve_style(style)
+    out_dir = _resolve_out_dir(run_dir, output_dir)
+    summary = load_json(run_dir / "effective_intensity_summary.json")
+
+    is_lg = summary["beam_type"] == "laguerre-gauss"
+    mode_label = (
+        f"LG(p={summary['radial_index']}, l={summary['azimuthal_index']})"
+        if is_lg
+        else "Gaussian"
+    )
+    sampled = summary["sampled_stats"]
+
+    with np.load(run_dir / "effective_intensity_data.npz") as arrays:
+        plot_data = EffectiveIntensityPlotData(
+            mode_label=mode_label,
+            waist_radius=float(summary["waist_radius_au"]),
+            beam_radius_at_z=float(summary["beam_radius_at_z_au"]),
+            disk_radius=float(summary["disk_radius_au"]),
+            z_over_zr=float(summary["z_position_zr"]),
+            a_0=float(summary["a_0"]),
+            peak_a_rms=float(summary["peak_a_rms"]),
+            peak_intensity_w_cm2=float(summary["peak_intensity_w_cm2"]),
+            num_electrons=int(summary["num_electrons"]),
+            sampling_method=str(summary["sampling_method"]),
+            grid_x=np.asarray(arrays["grid_x"]),
+            grid_y=np.asarray(arrays["grid_y"]),
+            grid_intensity_rel=np.asarray(arrays["grid_intensity_rel"]),
+            radial_r=np.asarray(arrays["radial_profile_r"]),
+            radial_intensity_rel=np.asarray(arrays["radial_profile_intensity_rel"]),
+            radial_a_rms=np.asarray(arrays["radial_profile_a_rms"]),
+            ring_peak_radii=np.asarray(arrays["ring_peak_radii"]),
+            ring_peak_intensities_rel=np.asarray(arrays["ring_peak_intensities_rel"]),
+            null_radii=np.asarray(arrays["null_radii"]),
+            electron_positions_3d=np.asarray(arrays["electron_positions_3d"]),
+            electron_intensity_rel=np.asarray(arrays["electron_intensity_rel"]),
+            electron_a_rms=np.asarray(arrays["electron_a_rms"]),
+            continuum_quad_intensity_rel=np.asarray(
+                arrays["continuum_quad_intensity_rel"]
+            ),
+            continuum_quad_a_rms=np.asarray(arrays["continuum_quad_a_rms"]),
+            continuum_cdf_intensity_rel=np.asarray(
+                arrays["continuum_cdf_intensity_rel"]
+            ),
+            continuum_cdf_prob=np.asarray(arrays["continuum_cdf_prob"]),
+            mean_rel=float(sampled["mean_rel"]),
+            median_rel=float(sampled["percentiles_rel"]["p50"]),
+            rms_a_eff=float(sampled["rms_a_eff"]),
+            frac_below_010=float(sampled["frac_below_010"]),
+            frac_above_050=float(sampled["frac_above_050"]),
+        )
+
+    generated: list[Path] = []
+
+    fig_overview = plt.figure(figsize=(12.5, 10.5), dpi=200)
+    plot_effective_intensity_overview(
+        fig_overview, plot_data, num_bins=num_bins, style=resolved_style
+    )
+    overview_stem = out_dir / "effective_laser_intensity_overview"
+    save_figure(fig_overview, overview_stem, formats=resolved_style.formats)
+    generated.append(overview_stem)
+
+    fig_beam = plt.figure(figsize=(12.0, 5.0), dpi=200)
+    plot_incoming_laser_profile(fig_beam, plot_data, style=resolved_style)
+    beam_stem = out_dir / "laser_beam_profile"
+    save_figure(fig_beam, beam_stem, formats=resolved_style.formats)
+    generated.append(beam_stem)
+
+    fig_hist = plt.figure(figsize=(15.5, 4.8), dpi=200)
+    plot_electron_intensity_distribution(
+        fig_hist, plot_data, num_bins=num_bins, style=resolved_style
+    )
+    hist_stem = out_dir / "electron_intensity_distribution"
+    save_figure(fig_hist, hist_stem, formats=resolved_style.formats)
+    generated.append(hist_stem)
+
     return generated

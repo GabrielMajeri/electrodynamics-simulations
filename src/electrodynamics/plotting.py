@@ -2356,3 +2356,580 @@ def plot_radial_spectrum_panels(
                 )
 
     return fig
+
+
+@dataclass(frozen=True)
+class EffectiveIntensityPlotData:
+    """Self-contained array/metadata bundle for plotting incoming laser profiles
+    and electron-felt intensity distributions on a uniform flat disk.
+    """
+
+    mode_label: str
+    waist_radius: float
+    beam_radius_at_z: float
+    disk_radius: float
+    z_over_zr: float
+    a_0: float
+    peak_a_rms: float
+    peak_intensity_w_cm2: float
+    num_electrons: int
+    sampling_method: str
+
+    grid_x: np.ndarray
+    grid_y: np.ndarray
+    grid_intensity_rel: np.ndarray
+
+    radial_r: np.ndarray
+    radial_intensity_rel: np.ndarray
+    radial_a_rms: np.ndarray
+    ring_peak_radii: np.ndarray
+    ring_peak_intensities_rel: np.ndarray
+    null_radii: np.ndarray
+
+    electron_positions_3d: np.ndarray
+    electron_intensity_rel: np.ndarray
+    electron_a_rms: np.ndarray
+
+    continuum_quad_intensity_rel: np.ndarray
+    continuum_quad_a_rms: np.ndarray
+    continuum_cdf_intensity_rel: np.ndarray
+    continuum_cdf_prob: np.ndarray
+
+    mean_rel: float
+    median_rel: float
+    rms_a_eff: float
+    frac_below_010: float
+    frac_above_050: float
+
+
+def _style_twin_axis(
+    ax_twin: Axes, style: PlotStyle, *, ylabel: str | None = None
+) -> None:
+    if style.show_axis_labels and ylabel is not None:
+        ax_twin.set_ylabel(ylabel)
+    if not style.show_ticks:
+        ax_twin.set_yticks([])
+
+
+def _draw_beam_2d_panel(
+    fig: Figure,
+    ax: Axes,
+    data: EffectiveIntensityPlotData,
+    style: PlotStyle,
+    *,
+    title: str,
+) -> None:
+    w_0 = data.waist_radius
+    x_norm = data.grid_x / w_0
+    y_norm = data.grid_y / w_0
+    mesh = ax.pcolormesh(
+        x_norm,
+        y_norm,
+        data.grid_intensity_rel,
+        cmap="inferno",
+        vmin=0.0,
+        vmax=1.0,
+        shading="auto",
+        rasterized=True,
+    )
+    r_disk_w0 = data.disk_radius / w_0
+    disk_circle = Circle(
+        (0.0, 0.0),
+        r_disk_w0,
+        fill=False,
+        edgecolor="cyan",
+        linestyle="--",
+        linewidth=1.5,
+        label=rf"Electron disk ($R = {r_disk_w0:.2f}\,w_0$)",
+    )
+    ax.add_patch(disk_circle)
+    ax.set_aspect(1)
+    _maybe_colorbar(fig, mesh, style, ax=ax, label=r"$I / I_{\max}$")
+    _apply_titles(fig, ax, style, title=title)
+    _apply_axis_chrome(
+        ax,
+        style,
+        xlabel=r"$x / w_0$",
+        ylabel=r"$y / w_0$",
+        grid=False,
+        legend=True,
+        legend_kwargs={"loc": "upper right", "fontsize": 8.0, "framealpha": 0.85},
+    )
+
+
+def _draw_radial_profile_panel(
+    fig: Figure,
+    ax: Axes,
+    data: EffectiveIntensityPlotData,
+    style: PlotStyle,
+    *,
+    title: str,
+    show_area_weight: bool = True,
+) -> None:
+    w_0 = data.waist_radius
+    r_w0 = data.radial_r / w_0
+    r_disk_w0 = data.disk_radius / w_0
+
+    ax.plot(
+        r_w0,
+        data.radial_intensity_rel,
+        color="#1f77b4",
+        linewidth=1.8,
+        label=r"Intensity $I(r)/I_{\max}$",
+    )
+    in_disk_mask = r_w0 <= r_disk_w0
+    ax.fill_between(
+        r_w0[in_disk_mask],
+        0.0,
+        data.radial_intensity_rel[in_disk_mask],
+        color="#1f77b4",
+        alpha=0.14,
+    )
+
+    if len(data.ring_peak_radii) > 0:
+        peak_r_w0 = data.ring_peak_radii / w_0
+        in_view = peak_r_w0 <= float(r_w0[-1])
+        if np.any(in_view):
+            ax.scatter(
+                peak_r_w0[in_view],
+                data.ring_peak_intensities_rel[in_view],
+                color="#2ca02c",
+                marker="o",
+                s=36,
+                zorder=5,
+                label="Ring peaks",
+            )
+
+    if len(data.null_radii) > 0:
+        null_r_w0 = data.null_radii / w_0
+        in_view = null_r_w0 <= float(r_w0[-1])
+        if np.any(in_view):
+            ax.scatter(
+                null_r_w0[in_view],
+                np.zeros(int(np.sum(in_view)), dtype=np.float64),
+                facecolor="white",
+                edgecolor="#d62728",
+                linewidth=1.4,
+                marker="o",
+                s=40,
+                zorder=5,
+                label="Nulls / valleys",
+            )
+
+    ax.axvline(
+        r_disk_w0,
+        color="black",
+        linestyle="--",
+        linewidth=1.3,
+        label=rf"Disk edge ($R={r_disk_w0:.2f}\,w_0$)",
+    )
+    ax.set_xlim(0.0, float(r_w0[-1]))
+    ax.set_ylim(-0.02, 1.08)
+
+    if show_area_weight:
+        ax_twin = ax.twinx()
+        area_pdf = np.where(r_w0 <= r_disk_w0, 2.0 * r_w0 / (r_disk_w0**2), 0.0)
+        line_area = ax_twin.plot(
+            r_w0,
+            area_pdf,
+            color="#ff7f0e",
+            linestyle="-.",
+            linewidth=1.4,
+            label=r"Disk area PDF $p(r/w_0)$",
+        )
+        _ = line_area
+        ax_twin.set_ylim(0.0, max(float(np.max(area_pdf)) * 1.15, 0.1))
+        _style_twin_axis(
+            ax_twin,
+            style,
+            ylabel=r"Uniform disk radial PDF $p(r/w_0)$",
+        )
+        if style.show_legend:
+            h1, l1 = ax.get_legend_handles_labels()
+            h2, l2 = ax_twin.get_legend_handles_labels()
+            leg = ax_twin.legend(
+                h1 + h2,
+                l1 + l2,
+                loc="upper right",
+                fontsize=7.8,
+                framealpha=0.96,
+            )
+            leg.set_zorder(20)
+    else:
+        ax_twin = ax.twinx()
+        ax_twin.plot(
+            r_w0,
+            data.radial_a_rms,
+            color="#9467bd",
+            linestyle=":",
+            linewidth=1.5,
+            label=r"Local $a_{\mathrm{rms}}(r)$",
+        )
+        ax_twin.set_ylim(0.0, max(data.peak_a_rms * 1.08, 1e-6))
+        _style_twin_axis(ax_twin, style, ylabel=r"Local $a_{\mathrm{rms}}(r)$")
+        if style.show_legend:
+            h1, l1 = ax.get_legend_handles_labels()
+            h2, l2 = ax_twin.get_legend_handles_labels()
+            leg = ax_twin.legend(
+                h1 + h2,
+                l1 + l2,
+                loc="upper right",
+                fontsize=7.8,
+                framealpha=0.96,
+            )
+            leg.set_zorder(20)
+
+    _apply_titles(fig, ax, style, title=title)
+    _apply_axis_chrome(
+        ax,
+        style,
+        xlabel=r"$r / w_0$",
+        ylabel=r"$I(r) / I_{\max}$",
+        grid=True,
+        grid_kwargs={"alpha": 0.35},
+        legend=False,
+    )
+
+
+def _draw_intensity_histogram_panel(
+    fig: Figure,
+    ax: Axes,
+    data: EffectiveIntensityPlotData,
+    style: PlotStyle,
+    *,
+    num_bins: int = 60,
+    title: str = "Distribution of Felt Intensities",
+) -> None:
+    bin_edges = np.linspace(0.0, 1.0, num_bins + 1, dtype=np.float64)
+    ax.hist(
+        data.electron_intensity_rel,
+        bins=bin_edges.tolist(),
+        density=True,
+        color="#2b6cb0",
+        alpha=0.62,
+        edgecolor="white",
+        linewidth=0.4,
+        label=f"Sampled ($N={data.num_electrons:,}$)",
+    )
+    exact_hist, _ = np.histogram(
+        data.continuum_quad_intensity_rel, bins=bin_edges, density=True
+    )
+    ax.stairs(
+        exact_hist,
+        bin_edges,
+        color="black",
+        linewidth=1.5,
+        label="Exact continuum",
+    )
+    ax.axvline(
+        data.mean_rel,
+        color="#d62728",
+        linestyle="--",
+        linewidth=1.4,
+        label=f"Mean = {data.mean_rel:.3f}",
+    )
+    ax.axvline(
+        data.median_rel,
+        color="#2ca02c",
+        linestyle=":",
+        linewidth=1.6,
+        label=f"Median = {data.median_rel:.3f}",
+    )
+    ax.axvspan(
+        0.0,
+        0.10,
+        color="#d62728",
+        alpha=0.07,
+        label=f"Valleys (<10%): {data.frac_below_010 * 100.0:.1f}%",
+    )
+    ax.set_xlim(0.0, 1.0)
+    _apply_titles(fig, ax, style, title=title)
+    _apply_axis_chrome(
+        ax,
+        style,
+        xlabel=r"Normalized felt intensity $I / I_{\max}$",
+        ylabel="Probability density",
+        grid=True,
+        grid_kwargs={"alpha": 0.35},
+        legend=True,
+        legend_kwargs={"loc": "upper right", "fontsize": 7.8, "framealpha": 0.9},
+    )
+
+
+def plot_effective_intensity_overview(
+    fig: Figure,
+    data: EffectiveIntensityPlotData,
+    *,
+    num_bins: int = 60,
+    max_scatter_points: int = 15_000,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots a 2x2 overview of the incoming laser profile and the distribution of
+    effective laser intensities experienced by electrons on a flat uniform disk.
+    """
+    resolved_style = _resolve_style(style)
+    if resolved_style.show_titles:
+        fig.suptitle(
+            f"{data.mode_label} Profile & Electron Felt Intensity on Uniform Disk "
+            rf"($R_{{\mathrm{{disk}}}} = {data.disk_radius / data.waist_radius:.2f}\,w_0$, "
+            rf"$z = {data.z_over_zr:.2f}\,z_R$)",
+            fontsize=12.5,
+        )
+
+    ax_beam = fig.add_subplot(2, 2, 1)
+    _draw_beam_2d_panel(
+        fig,
+        ax_beam,
+        data,
+        resolved_style,
+        title="Incoming laser intensity profile",
+    )
+
+    ax_rad = fig.add_subplot(2, 2, 2)
+    _draw_radial_profile_panel(
+        fig,
+        ax_rad,
+        data,
+        resolved_style,
+        title="Radial profile & covered disk area",
+        show_area_weight=True,
+    )
+
+    ax_disk = fig.add_subplot(2, 2, 3)
+    pos = data.electron_positions_3d
+    vals = data.electron_intensity_rel
+    if len(pos) > max_scatter_points:
+        step_idx = np.linspace(0, len(pos) - 1, max_scatter_points, dtype=int)
+        pos_plot = pos[step_idx]
+        vals_plot = vals[step_idx]
+    else:
+        pos_plot = pos
+        vals_plot = vals
+
+    w_0 = data.waist_radius
+    r_disk_w0 = data.disk_radius / w_0
+    sc = ax_disk.scatter(
+        pos_plot[:, 0] / w_0,
+        pos_plot[:, 1] / w_0,
+        c=vals_plot,
+        cmap="inferno",
+        vmin=0.0,
+        vmax=1.0,
+        s=4,
+        alpha=0.88,
+        rasterized=True,
+    )
+    ax_disk.add_patch(
+        Circle(
+            (0.0, 0.0),
+            r_disk_w0,
+            fill=False,
+            edgecolor="cyan",
+            linestyle="--",
+            linewidth=1.3,
+        )
+    )
+    lim = 1.08 * r_disk_w0
+    ax_disk.set_xlim(-lim, lim)
+    ax_disk.set_ylim(-lim, lim)
+    ax_disk.set_aspect(1)
+    _maybe_colorbar(fig, sc, resolved_style, ax=ax_disk, label=r"Felt $I / I_{\max}$")
+    _apply_titles(
+        fig,
+        ax_disk,
+        resolved_style,
+        title="Electrons in disk (colored by perceived intensity)",
+    )
+    _apply_axis_chrome(
+        ax_disk,
+        resolved_style,
+        xlabel=r"$x / w_0$",
+        ylabel=r"$y / w_0$",
+        grid=True,
+        grid_kwargs={"alpha": 0.25},
+    )
+
+    ax_hist = fig.add_subplot(2, 2, 4)
+    _draw_intensity_histogram_panel(
+        fig,
+        ax_hist,
+        data,
+        resolved_style,
+        num_bins=num_bins,
+        title="Histogram of electrons' perceived laser intensities",
+    )
+
+    fig.tight_layout()
+
+
+def plot_incoming_laser_profile(
+    fig: Figure,
+    data: EffectiveIntensityPlotData,
+    *,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the incoming laser transverse 2D intensity and 1D radial profile."""
+    resolved_style = _resolve_style(style)
+    if resolved_style.show_titles:
+        fig.suptitle(
+            f"Incoming {data.mode_label} Beam Profile "
+            rf"($a_0 = {data.a_0:.3g}$, $I_{{\max}} = {data.peak_intensity_w_cm2:.2e}\,\mathrm{{W/cm^2}}$)",
+            fontsize=12.0,
+        )
+
+    ax_2d = fig.add_subplot(1, 2, 1)
+    _draw_beam_2d_panel(
+        fig,
+        ax_2d,
+        data,
+        resolved_style,
+        title=rf"Transverse Profile at $z = {data.z_over_zr:.2f}\,z_R$",
+    )
+
+    ax_1d = fig.add_subplot(1, 2, 2)
+    _draw_radial_profile_panel(
+        fig,
+        ax_1d,
+        data,
+        resolved_style,
+        title=r"Radial Intensity & Local $a_{\mathrm{rms}}(r)$",
+        show_area_weight=False,
+    )
+    fig.tight_layout()
+
+
+def plot_electron_intensity_distribution(
+    fig: Figure,
+    data: EffectiveIntensityPlotData,
+    *,
+    num_bins: int = 60,
+    style: PlotStyle | None = None,
+) -> None:
+    """Plots the histogram of felt intensities, effective $a_{\\mathrm{rms}}$ distribution,
+    and cumulative distribution function (CDF) for electrons on the flat disk.
+    """
+    resolved_style = _resolve_style(style)
+    if resolved_style.show_titles:
+        fig.suptitle(
+            f"Electron-Experienced Laser Intensity Distribution — {data.mode_label} "
+            rf"($R_{{\mathrm{{disk}}}} = {data.disk_radius / data.waist_radius:.2f}\,w_0$, $N = {data.num_electrons:,}$)",
+            fontsize=12.0,
+        )
+
+    ax_int = fig.add_subplot(1, 3, 1)
+    _draw_intensity_histogram_panel(
+        fig,
+        ax_int,
+        data,
+        resolved_style,
+        num_bins=num_bins,
+        title=r"Normalized Intensity $I / I_{\max}$",
+    )
+
+    ax_arms = fig.add_subplot(1, 3, 2)
+    max_a = max(data.peak_a_rms, float(np.max(data.electron_a_rms)), 1e-12)
+    a_edges = np.linspace(0.0, max_a, num_bins + 1, dtype=np.float64)
+    ax_arms.hist(
+        data.electron_a_rms,
+        bins=a_edges.tolist(),
+        density=True,
+        color="#6b46c1",
+        alpha=0.62,
+        edgecolor="white",
+        linewidth=0.4,
+        label="Sampled electrons",
+    )
+    exact_a_hist, _ = np.histogram(
+        data.continuum_quad_a_rms, bins=a_edges, density=True
+    )
+    ax_arms.stairs(
+        exact_a_hist,
+        a_edges,
+        color="black",
+        linewidth=1.5,
+        label="Exact continuum",
+    )
+    ax_arms.axvline(
+        data.rms_a_eff,
+        color="#d62728",
+        linestyle="--",
+        linewidth=1.4,
+        label=rf"RMS $a_{{\mathrm{{eff}}}} = {data.rms_a_eff:.4f}$",
+    )
+    ax_arms.axvline(
+        data.peak_a_rms,
+        color="#2ca02c",
+        linestyle=":",
+        linewidth=1.5,
+        label=rf"Peak $a_{{\mathrm{{rms}}}} = {data.peak_a_rms:.4f}$",
+    )
+    ax_arms.set_xlim(0.0, max_a * 1.02)
+    _apply_titles(
+        fig,
+        ax_arms,
+        resolved_style,
+        title=r"Effective Field Amplitude $a_{\mathrm{rms}}$",
+    )
+    _apply_axis_chrome(
+        ax_arms,
+        resolved_style,
+        xlabel=r"Felt $a_{\mathrm{rms}}$",
+        ylabel="Probability density",
+        grid=True,
+        grid_kwargs={"alpha": 0.35},
+        legend=True,
+        legend_kwargs={"loc": "upper right", "fontsize": 7.8, "framealpha": 0.9},
+    )
+
+    ax_cdf = fig.add_subplot(1, 3, 3)
+    sorted_emp = np.sort(data.electron_intensity_rel)
+    emp_prob = (np.arange(len(sorted_emp), dtype=np.float64) + 0.5) / len(sorted_emp)
+    if len(sorted_emp) > 1024:
+        idx_sub = np.linspace(0, len(sorted_emp) - 1, 1024, dtype=int)
+        sorted_emp = sorted_emp[idx_sub]
+        emp_prob = emp_prob[idx_sub]
+    ax_cdf.plot(
+        sorted_emp,
+        emp_prob,
+        color="#1f77b4",
+        linewidth=1.6,
+        alpha=0.85,
+        label="Sampled CDF",
+    )
+    ax_cdf.plot(
+        data.continuum_cdf_intensity_rel,
+        data.continuum_cdf_prob,
+        color="black",
+        linestyle="--",
+        linewidth=1.3,
+        label="Exact continuum CDF",
+    )
+    ax_cdf.axvline(
+        0.10,
+        color="#d62728",
+        linestyle=":",
+        linewidth=1.2,
+        label=f"$I < 0.10 I_{{\\max}}$: {data.frac_below_010 * 100.0:.1f}%",
+    )
+    ax_cdf.axvline(
+        0.50,
+        color="#2ca02c",
+        linestyle="-.",
+        linewidth=1.2,
+        label=f"$I \\geq 0.50 I_{{\\max}}$: {data.frac_above_050 * 100.0:.1f}%",
+    )
+    ax_cdf.set_xlim(0.0, 1.0)
+    ax_cdf.set_ylim(0.0, 1.02)
+    _apply_titles(fig, ax_cdf, resolved_style, title="Cumulative Distribution (CDF)")
+    _apply_axis_chrome(
+        ax_cdf,
+        resolved_style,
+        xlabel=r"Normalized felt intensity $I / I_{\max}$",
+        ylabel=r"$P(I_{\mathrm{felt}} \leq I)$",
+        grid=True,
+        grid_kwargs={"alpha": 0.35},
+        legend=True,
+        legend_kwargs={"loc": "lower right", "fontsize": 7.8, "framealpha": 0.9},
+    )
+
+    fig.tight_layout()
