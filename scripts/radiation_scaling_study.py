@@ -3,19 +3,27 @@ from dataclasses import asdict
 from datetime import UTC, datetime
 from math import cos, pi, radians, sin, sqrt
 from pathlib import Path
-from time import perf_counter
 from typing import Annotated, Any, Literal
 
 import jax
-import jax.numpy as jnp
-import jax_dataclasses as jdc
 import matplotlib.pyplot as plt
 import numpy as np
 import typer
-from jax.sharding import PartitionSpec as P
 from rich import print
 
-from electrodynamics.beams import LaguerreGaussBeamParameters
+from electrodynamics.analysis.regime import (
+    check_regime_validity,
+    format_regime_warnings,
+)
+from electrodynamics.analysis.scaling import (
+    compute_hankel_diffraction,
+    compute_lg_encircled_energy_cdf,
+    compute_lg_radial_envelope,
+    compute_paraxial_scaling,
+    fit_cone_scaling_power_law,
+    fit_nonlinear_a0_correction,
+    measure_radiation_cone,
+)
 from electrodynamics.constants import (
     DEFAULT_LASER_FREQUENCY,
     ELECTRON_CHARGE,
@@ -23,51 +31,39 @@ from electrodynamics.constants import (
     SPEED_OF_LIGHT,
     au_length_to_meters,
 )
-from electrodynamics.detector import (
-    DetectorGrid,
+from electrodynamics.detectors.geometries import (
     DetectorShape,
     RadialSampling,
-    build_detector_grid,
-    create_detector_parameters,
-    project_fields_to_detector_frame,
+    create_detector_geometry,
 )
-from electrodynamics.fields import compute_coherent_detector_fields_multifreq
-from electrodynamics.initial_conditions import (
-    generate_initial_particle_momenta_moving_towards_laser,
-    generate_initial_positions_on_thin_sheet,
-    to_position_four_vectors,
+from electrodynamics.detectors.placement import (
+    FixedPlacement,
+    format_detector_placement_report,
+    recommend_detector_placement,
 )
-from electrodynamics.integrate import integration_step_rk4_lab_time
-from electrodynamics.jax import initialize_jax, iterate_sharded_particle_batches
-from electrodynamics.plotting import (
-    PlotStyle,
-    build_plot_style,
+from electrodynamics.dynamics.integrators import LabTimeRK4
+from electrodynamics.engine.config import RunConfig, SimulationConfig, TimeGrid
+from electrodynamics.engine.observables import Detector2D
+from electrodynamics.engine.runner import SimulationEngine
+from electrodynamics.io.run_store import (
+    prepare_run_directory,
+    resolve_existing_run_directory,
+)
+from electrodynamics.io.serialization import load_json, save_json
+from electrodynamics.jax_runtime import initialize_jax
+from electrodynamics.optics.beams import LaguerreGaussBeam
+from electrodynamics.optics.fields import LaserPulse
+from electrodynamics.optics.polarization import get_polarization_by_name
+from electrodynamics.optics.pulses import CosineSquaredPulse
+from electrodynamics.plotting.scaling import (
     plot_cone_radial_cross_section,
     plot_detector_placement_nomogram,
     plot_radiation_scaling_sweep,
-    save_figure,
 )
-from electrodynamics.polarization import get_polarization_by_name
-from electrodynamics.pulse import CosineSquaredPulseParameters
-from electrodynamics.scaling import (
-    check_regime_validity,
-    compute_hankel_diffraction,
-    compute_lg_encircled_energy_cdf,
-    compute_lg_radial_envelope,
-    compute_paraxial_scaling,
-    fit_cone_scaling_power_law,
-    fit_nonlinear_a0_correction,
-    format_detector_placement_report,
-    format_regime_warnings,
-    measure_radiation_cone,
-    recommend_detector_placement,
-)
-from electrodynamics.serialization import (
-    load_json,
-    prepare_output_directory,
-    resolve_existing_run_directory,
-    save_json,
-)
+from electrodynamics.plotting.style import PlotStyle, build_plot_style, save_figure
+from electrodynamics.targets.bunch import Target
+from electrodynamics.targets.geometries import ThinSheetGeometry
+from electrodynamics.targets.momenta import MonoenergeticBeam
 
 c = SPEED_OF_LIGHT
 m_e = ELECTRON_MASS
@@ -83,117 +79,6 @@ type SweepKind = Literal[
     "thickness",
     "placement",
 ]
-
-type IterationState = tuple[
-    jax.Array,
-    jax.Array,
-    jax.Array,
-    jax.Array,
-]
-
-
-@jax.shard_map(
-    in_specs=(P("i"),) * 2 + (None,) * 8,
-    out_specs=(P(), P()),
-)
-def _integrate_particles_coherent_detector(
-    initial_positions: jax.Array,
-    initial_momenta: jax.Array,
-    start_time: jdc.Static[float],
-    end_time: jdc.Static[float],
-    time_step: jdc.Static[float],
-    laser_parameters: jdc.Static[LaguerreGaussBeamParameters],
-    pulse_parameters: jdc.Static[CosineSquaredPulseParameters],
-    incidence_angle: jdc.Static[float],
-    central_frequency: jdc.Static[float],
-    detector_positions: jdc.Static[jax.Array],
-) -> tuple[jax.Array, jax.Array]:
-    """Integrates electron trajectories in lab time and accumulates coherent
-    scattered E and B fields at `central_frequency` over `detector_positions`.
-    """
-    num_detector_points = len(detector_positions)
-    freq_arr = jnp.asarray([central_frequency], dtype=jnp.float64)
-
-    det_e = jax.lax.pcast(
-        jnp.zeros((num_detector_points, 3), dtype=jnp.complex128), "i", to="varying"
-    )
-    det_b = jax.lax.pcast(
-        jnp.zeros((num_detector_points, 3), dtype=jnp.complex128), "i", to="varying"
-    )
-    num_time_steps = round((end_time - start_time) / time_step)
-
-    def scan_fn(u: IterationState, _: None) -> tuple[IterationState, None]:
-        pos, mom, acc_e, acc_b = u
-        new_pos, new_mom = integration_step_rk4_lab_time(
-            pos,
-            mom,
-            time_step,
-            laser_parameters,
-            pulse_parameters,
-            incidence_angle=incidence_angle,
-        )
-        dE, dB = compute_coherent_detector_fields_multifreq(
-            new_pos,
-            new_mom,
-            initial_positions,
-            detector_positions,
-            freq_arr,
-            is_lab_time=True,
-            initial_momentum=initial_momenta,
-        )
-        next_state: IterationState = (
-            new_pos,
-            new_mom,
-            acc_e + time_step * dE[:, 0, :],
-            acc_b + time_step * dB[:, 0, :],
-        )
-        return next_state, None
-
-    (_, _, det_e, det_b), _ = jax.lax.scan(
-        scan_fn,
-        (initial_positions, initial_momenta, det_e, det_b),
-        None,
-        length=num_time_steps,
-    )
-    return jax.lax.psum(det_e, "i"), jax.lax.psum(det_b, "i")
-
-
-def _run_sharded_detector_simulation(
-    initial_positions: jax.Array,
-    initial_momenta: jax.Array,
-    start_time: float,
-    end_time: float,
-    time_step: float,
-    laser_parameters: LaguerreGaussBeamParameters,
-    pulse_parameters: CosineSquaredPulseParameters,
-    incidence_angle: float,
-    central_frequency: float,
-    detector_positions: jax.Array,
-    batch_size: int,
-) -> tuple[np.ndarray, np.ndarray]:
-    num_det = len(detector_positions)
-    det_e_total = jnp.zeros((num_det, 3), dtype=jnp.complex128)
-    det_b_total = jnp.zeros((num_det, 3), dtype=jnp.complex128)
-
-    for _, _, batch_pos, batch_mom in iterate_sharded_particle_batches(
-        initial_positions, initial_momenta, batch_size
-    ):
-        batch_e, batch_b = _integrate_particles_coherent_detector(
-            batch_pos,
-            batch_mom,
-            start_time,
-            end_time,
-            time_step,
-            laser_parameters,
-            pulse_parameters,
-            incidence_angle,
-            central_frequency,
-            detector_positions,
-        )
-        det_e_total += batch_e.block_until_ready()
-        det_b_total += batch_b.block_until_ready()
-
-    return np.asarray(det_e_total), np.asarray(det_b_total)
 
 
 def _parse_sweep_values(sweep: SweepKind, raw_values: str) -> list[Any]:
@@ -248,14 +133,13 @@ def _compute_placement_nomogram_grid(
     polarization, _ = get_polarization_by_name(polarization_name)
     laser_period = (2.0 * pi) / laser_frequency
     tau_0 = pulse_periods * laser_period
-    pulse = CosineSquaredPulseParameters(phi_0=tau_0, tau_0=tau_0)
+    pulse = CosineSquaredPulse(phi_0=tau_0, tau_0=tau_0)
 
     for i, g_val in enumerate(gammas):
         for j, w_lam in enumerate(w0_lambdas):
             w_0 = float(w_lam) * laser_wavelength
-            laser = LaguerreGaussBeamParameters(
+            laser = LaguerreGaussBeam(
                 frequency=laser_frequency,
-                wavelength=laser_wavelength,
                 amplitude=amplitude,
                 polarization=polarization,
                 waist_radius=w_0,
@@ -528,6 +412,10 @@ def main(
     overwrite: Annotated[
         bool, typer.Option(help="Overwrite latest run directory for this sweep")
     ] = False,
+    output_dir: Annotated[
+        Path | None,
+        typer.Option(help="Optional explicit output directory (bypasses runs/ layout)"),
+    ] = None,
     plot_only: Annotated[
         bool,
         typer.Option(
@@ -616,13 +504,17 @@ def main(
     incidence_angle = radians(incidence_angle_deg)
     polarization, _ = get_polarization_by_name(polarization_mode)
 
-    output_directory = prepare_output_directory(
-        "radiation_scaling",
-        run_datetime,
-        overwrite=overwrite,
-        overwrite_run_tag=f"{sweep}_latest",
-        run_tag=run_tag,
-    )
+    if output_dir is not None:
+        output_directory = output_dir
+        output_directory.mkdir(parents=True, exist_ok=True)
+    else:
+        output_directory = prepare_run_directory(
+            "radiation_scaling",
+            run_datetime,
+            overwrite=overwrite,
+            overwrite_run_tag=f"{sweep}_latest",
+            run_tag=run_tag,
+        )
 
     configuration: dict[str, Any] = {
         "sweep": sweep,
@@ -667,9 +559,8 @@ def main(
     np.savez(output_directory / "nomogram_data.npz", allow_pickle=True, **nomogram)
 
     if sweep == "placement":
-        baseline_laser = LaguerreGaussBeamParameters(
+        baseline_laser = LaguerreGaussBeam(
             frequency=laser_frequency,
-            wavelength=laser_wavelength,
             amplitude=baseline_amp,
             polarization=polarization,
             waist_radius=baseline_w0,
@@ -678,9 +569,7 @@ def main(
             exact_paraxial=exact_paraxial,
         )
         baseline_tau0 = pulse_periods * laser_period
-        baseline_pulse = CosineSquaredPulseParameters(
-            phi_0=baseline_tau0, tau_0=baseline_tau0
-        )
+        baseline_pulse = CosineSquaredPulse(phi_0=baseline_tau0, tau_0=baseline_tau0)
         base_paraxial = compute_paraxial_scaling(
             baseline_laser, gamma, incidence_angle=incidence_angle
         )
@@ -749,9 +638,8 @@ def main(
         cur_amp = cur_a0 * m_e * c * laser_frequency / abs(q)
         cur_rb = cur_rb_w0 * cur_w0
 
-        laser_params = LaguerreGaussBeamParameters(
+        laser_params = LaguerreGaussBeam(
             frequency=laser_frequency,
-            wavelength=laser_wavelength,
             amplitude=cur_amp,
             polarization=polarization,
             waist_radius=cur_w0,
@@ -768,7 +656,7 @@ def main(
         t_coll = (
             tau_0 + (cur_rb * abs(sin(incidence_angle))) / c + 1.5 * laser_period
         ) / (1.0 + paraxial.beta * cos(incidence_angle))
-        pulse_params = CosineSquaredPulseParameters(phi_0=t_coll, tau_0=tau_0)
+        pulse_params = CosineSquaredPulse(phi_0=t_coll, tau_0=tau_0)
 
         hankel = compute_hankel_diffraction(
             laser_params,
@@ -810,7 +698,7 @@ def main(
             min_rayleighs=cur_dist_zr,
         )
 
-        det_params = create_detector_parameters(
+        det_params = create_detector_geometry(
             detector_shape,
             span=2.0 * rec.aperture_radius_au,
             grid_size=detector_grid_size,
@@ -818,54 +706,51 @@ def main(
             num_azimuthal=detector_num_azimuthal,
             radial_sampling=detector_radial_sampling,
         )
-        grid: DetectorGrid = build_detector_grid(
-            det_params,
+        placement = FixedPlacement(
+            geometry=det_params,
             distance=rec.distance_au,
             reflection_angle=paraxial.reflection_angle,
             direction=-1,
         )
-
-        generator = np.random.default_rng(seed + idx)
-        pos_3d = generate_initial_positions_on_thin_sheet(
-            disk_radius=cur_rb,
-            num_particles=num_electrons,
-            z_center=paraxial.beta * c * t_coll,
-            thickness=cur_lz,
-            sampling_method=sampling_method,
-            generator=generator,
+        sim_cfg = SimulationConfig(
+            name=f"radiation_scaling_{sweep}_{idx}",
+            fields=LaserPulse(
+                beam=laser_params,
+                envelope=pulse_params,
+                incidence_angle=incidence_angle,
+            ),
+            target=Target(
+                geometry=ThinSheetGeometry(
+                    radius=cur_rb,
+                    num_particles=num_electrons,
+                    z_center=paraxial.beta * c * t_coll,
+                    thickness=cur_lz,
+                    sampling=sampling_method,
+                ),
+                momentum=MonoenergeticBeam(gamma=cur_gamma),
+            ),
+            stepper=LabTimeRK4(),
+            time=TimeGrid(
+                start_time=0.0,
+                end_time=2.0 * t_coll,
+                time_step=laser_period / steps_per_period,
+            ),
+            observables=(Detector2D(placement=placement, frequency=paraxial.omega_1),),
+            run=RunConfig(batch_size=batch_size, seed=seed + idx),
         )
-        init_pos = jnp.asarray(to_position_four_vectors(pos_3d))
-        init_mom = jnp.asarray(
-            generate_initial_particle_momenta_moving_towards_laser(
-                num_particles=num_electrons, gamma=cur_gamma, particle_mass=m_e
-            )
-        )
-
-        time_step = laser_period / steps_per_period
-        start_wall = perf_counter()
-        det_e_lab, det_b_lab = _run_sharded_detector_simulation(
-            init_pos,
-            init_mom,
-            0.0,
-            2.0 * t_coll,
-            time_step,
-            laser_params,
-            pulse_params,
-            incidence_angle,
-            paraxial.omega_1,
-            jnp.asarray(grid.lab_positions_flat),
-            batch_size,
-        )
-        elapsed = perf_counter() - start_wall
-
-        det_e_local, det_b_local = project_fields_to_detector_frame(
-            det_e_lab, det_b_lab, reflection_angle=paraxial.reflection_angle
+        sim_res = SimulationEngine.run(sim_cfg, save=False)
+        elapsed = sim_res.wall_time_seconds
+        det_out = sim_res.observables["detector_2d"]
+        grid = det_params.build_grid(
+            distance=rec.distance_au,
+            reflection_angle=paraxial.reflection_angle,
+            direction=-1,
         )
         cone = measure_radiation_cone(
             grid,
-            det_e_local,
+            det_out["electric_field"],
             paraxial.omega_1,
-            magnetic_field=det_b_local,
+            magnetic_field=det_out["magnetic_field"],
             radial_index=cur_p,
             azimuthal_index=cur_l,
         )

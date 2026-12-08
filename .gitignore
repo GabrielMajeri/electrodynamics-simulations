@@ -10,6 +10,9 @@ __pycache__/
 # MacOS-generated files
 **/.DS_Store
 
+# Ignore Ruff's cache directory
+.ruff_cache/
+
 # Ignore pytest's cache directory
 .pytest_cache/
 

@@ -12,25 +12,25 @@ import numpy as np
 import typer
 from rich import print
 
-from electrodynamics.beams import GaussianBeamParameters, LaguerreGaussBeamParameters
+from electrodynamics.analysis.effective_intensity import (
+    analyze_disk_effective_intensity,
+    format_disk_intensity_report,
+)
 from electrodynamics.constants import (
     DEFAULT_LASER_FREQUENCY,
     ELECTRON_CHARGE,
     ELECTRON_MASS,
     SPEED_OF_LIGHT,
 )
-from electrodynamics.plotting import build_plot_style
-from electrodynamics.polarization import get_polarization_by_name
-from electrodynamics.run_plots import plot_effective_intensity_run
-from electrodynamics.scaling import (
-    analyze_disk_effective_intensity,
-    format_disk_intensity_report,
-)
-from electrodynamics.serialization import (
-    prepare_output_directory,
+from electrodynamics.io.run_store import (
+    prepare_run_directory,
     resolve_existing_run_directory,
-    save_json,
 )
+from electrodynamics.io.serialization import save_json
+from electrodynamics.optics.beams import GaussianBeam, LaguerreGaussBeam
+from electrodynamics.optics.polarization import get_polarization_by_name
+from electrodynamics.plotting.scaling import plot_effective_intensity_run
+from electrodynamics.plotting.style import build_plot_style
 
 c = SPEED_OF_LIGHT
 m_e = ELECTRON_MASS
@@ -138,6 +138,10 @@ def main(
             help="Optional custom run directory name under runs/effective_laser_intensity/"
         ),
     ] = "",
+    output_dir: Annotated[
+        Path | None,
+        typer.Option(help="Optional explicit output directory (bypasses runs/ layout)"),
+    ] = None,
     plot_only: Annotated[
         bool,
         typer.Option(
@@ -217,7 +221,7 @@ def main(
     ] = "pdf",
 ) -> None:
     """Computes and plots the incoming Laguerre-Gauss (or Gaussian) laser intensity
-    profile alongside the distribution/histogram of effective intensities felt by
+    profile alongside the distribution/histogram of effective intensities perceived by
     electrons uniformly distributed across a perpendicular flat disk.
     """
     plot_style = build_plot_style(
@@ -263,21 +267,17 @@ def main(
     pol_obj, _ = get_polarization_by_name(polarization)
 
     if beam_type == "lg":
-        laser_parameters: GaussianBeamParameters | LaguerreGaussBeamParameters = (
-            LaguerreGaussBeamParameters(
-                frequency=laser_frequency,
-                wavelength=laser_wavelength,
-                amplitude=amplitude,
-                polarization=pol_obj,
-                waist_radius=waist_radius,
-                radial_index=radial_index,
-                azimuthal_index=azimuthal_index,
-            )
+        laser_parameters: GaussianBeam | LaguerreGaussBeam = LaguerreGaussBeam(
+            frequency=laser_frequency,
+            amplitude=amplitude,
+            polarization=pol_obj,
+            waist_radius=waist_radius,
+            radial_index=radial_index,
+            azimuthal_index=azimuthal_index,
         )
     else:
-        laser_parameters = GaussianBeamParameters(
+        laser_parameters = GaussianBeam(
             frequency=laser_frequency,
-            wavelength=laser_wavelength,
             amplitude=amplitude,
             polarization=pol_obj,
             waist_radius=waist_radius,
@@ -305,12 +305,16 @@ def main(
         grid_size=grid_size,
     )
 
-    output_directory = prepare_output_directory(
-        "effective_laser_intensity",
-        datetime.now(UTC),
-        overwrite=overwrite,
-        run_tag=run_tag,
-    )
+    if output_dir is not None:
+        output_directory = output_dir
+        output_directory.mkdir(parents=True, exist_ok=True)
+    else:
+        output_directory = prepare_run_directory(
+            "effective_laser_intensity",
+            datetime.now(UTC),
+            overwrite=overwrite,
+            run_tag=run_tag,
+        )
 
     configuration = {
         "beam_type": beam_type,
