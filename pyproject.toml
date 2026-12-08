@@ -36,3 +36,9 @@ conflicts = [[{ extra = "cpu" }, { extra = "rocm" }, { extra = "cu130" }]]
 
 [tool.uv.build-backend]
 module-name = "electrodynamics"
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: marks slow physics benchmarks and multi-second integration tests (deselected by default; run with '-m \"\"' or '-m slow')",
+]
+addopts = "-m 'not slow'"

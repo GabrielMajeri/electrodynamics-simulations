@@ -38,7 +38,7 @@ def plot_particle_positions(
 ) -> None:
     resolved_style = _resolve_style(style)
     ax1 = fig.add_subplot(1, 2, 1, projection="3d")
-    ax1.scatter(positions[:, 0], positions[:, 1], positions[:, 2], s=3)  # pyright: ignore[reportArgumentType]
+    ax1.scatter(positions[:, 0], positions[:, 1], positions[:, 2], s=3, rasterized=True)  # pyright: ignore[reportArgumentType]
     _apply_axis_chrome(
         ax1,
         resolved_style,
@@ -49,7 +49,7 @@ def plot_particle_positions(
     )
 
     ax2 = fig.add_subplot(1, 2, 2)
-    ax2.scatter(positions[:, 0], positions[:, 1], s=3)
+    ax2.scatter(positions[:, 0], positions[:, 1], s=3, rasterized=True)
     ax2.set_aspect(1.0)
     _apply_axis_chrome(
         ax2,
@@ -285,7 +285,9 @@ def plot_microbunching_spatial_distribution(
         0,
     ]
     ax0.plot(fiber_z, fiber_r, color="green", linestyle="--", label="Nanofiber outline")
-    ax0.scatter(z_norm, r_norm, s=4, alpha=0.6, color="red", label="Electrons")
+    ax0.scatter(
+        z_norm, r_norm, s=4, alpha=0.6, color="red", label="Electrons", rasterized=True
+    )
     _apply_axis_chrome(
         ax0,
         resolved_style,
@@ -335,6 +337,7 @@ def plot_bunch_phase_space(
         c=momenta[:, 0] / SPEED_OF_LIGHT,
         cmap="plasma",
         alpha=0.7,
+        rasterized=True,
     )
     _maybe_colorbar(
         fig, scatter, resolved_style, ax=ax, label="Relativistic factor $\\gamma$"
@@ -374,6 +377,7 @@ def plot_transverse_bunch_profile(
         c=r_norm,
         cmap="coolwarm",
         alpha=0.7,
+        rasterized=True,
     )
     _maybe_colorbar(fig, scatter, resolved_style, ax=ax, label="$r / \\lambda_0$")
 
@@ -469,6 +473,7 @@ def plot_transverse_velocity_vortex(
         cmap="bwr",
         s=6,
         alpha=0.5,
+        rasterized=True,
     )
     _maybe_colorbar(fig, scatter, resolved_style, ax=ax, label="$L_z$ [a.u.]")
 

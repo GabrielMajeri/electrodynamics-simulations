@@ -7,7 +7,7 @@ Operational guide for AI coding agents working in `electrodynamics-simulations` 
 - **Install / sync environment** (pick one backend extra: `cpu`, `cu130`, `rocm`; use a login shell `bash -lc` when `uv` or `module` is not on `PATH`):
   `uv sync --extra cpu` (or `uv sync --extra cu130` for CUDA GPU nodes)
 - **Run test suite**:
-  `.venv/bin/pytest -v` (or `uv run pytest -v` when `uv` is on `PATH`)
+  `.venv/bin/pytest -v` (or `uv run pytest -v` when `uv` is on `PATH`); slow benchmarks/integration tests (`@pytest.mark.slow`) are deselected by default—pass `-m ""` to run the entire suite or `-m slow` for slow tests only
 - **Run experiments via the unified `edsim` CLI**:
   - Inspect a config & analytical scaling/placement: `.venv/bin/edsim inspect configs/flying_mirror_chen2022.py`
   - Execute a simulation: `.venv/bin/edsim run configs/flying_mirror_chen2022.py --set run.tag=smoke`

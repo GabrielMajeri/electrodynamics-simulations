@@ -175,9 +175,9 @@ def run(
     formats: Annotated[
         str,
         typer.Option(
-            "--formats", help="Comma-separated plot output formats (e.g. 'png,pdf')."
+            "--formats", help="Comma-separated plot output formats (e.g. 'pdf' or 'png,pdf')."
         ),
-    ] = "png",
+    ] = "pdf",
     style: Annotated[
         Literal["default", "paper"],
         typer.Option("--style", help="Plot chrome preset: 'default' or 'paper'."),
@@ -244,9 +244,9 @@ def plot(
     formats: Annotated[
         str,
         typer.Option(
-            "--formats", help="Comma-separated output formats (e.g. 'png,pdf')."
+            "--formats", help="Comma-separated output formats (e.g. 'pdf' or 'png,pdf')."
         ),
-    ] = "png",
+    ] = "pdf",
     style: Annotated[
         Literal["default", "paper"],
         typer.Option("--style", help="Plot chrome preset: 'default' or 'paper'."),

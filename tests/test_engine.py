@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from electrodynamics.analysis.angular_momentum import compute_extended_oam_summary
 from electrodynamics.constants import ELECTRON_MASS as m_e
@@ -178,6 +179,7 @@ def test_flying_mirror_engine_and_runstore(jax_config, tmp_path: Path) -> None:
     assert ext_summary["noncollinearity_angle_deg"] > 0.0
 
 
+@pytest.mark.slow
 def test_proper_time_oam_transfer_engine(jax_config) -> None:
     u = LaserUnits.ti_sapphire()
     pulse = LaserPulse(
@@ -231,6 +233,7 @@ def test_proper_time_oam_transfer_engine(jax_config) -> None:
     assert np.all(res.observables["larmor"]["energy_per_particle"] >= 0.0)
 
 
+@pytest.mark.slow
 def test_snapshots_two_pulse_and_composability(jax_config) -> None:
     u = LaserUnits.ti_sapphire()
     dt = u.T_0 / 100

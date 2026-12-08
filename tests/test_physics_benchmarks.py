@@ -125,6 +125,7 @@ def test_si_constants_and_unit_conversions() -> None:
     assert au_energy_to_ev(3.0) == pytest.approx(3.0 * HARTREE_TO_EV)
 
 
+@pytest.mark.slow
 def test_relativistic_doppler_and_multifreq_lienard_wiechert(jax_config) -> None:
     gamma = 5.0
     a_0 = 0.1
@@ -360,6 +361,7 @@ def test_spectral_energy_total_and_factorized_energy() -> None:
     )
 
 
+@pytest.mark.slow
 def test_incident_beam_energy_analytical_vs_numerical(jax_config) -> None:
     u = LaserUnits.ti_sapphire()
     a_0 = 0.05
@@ -447,6 +449,7 @@ def test_incident_beam_energy_analytical_vs_numerical(jax_config) -> None:
     ) == pytest.approx(1.0, abs=1e-10)
 
 
+@pytest.mark.slow
 def test_single_electron_thomson_energy_conservation(jax_config) -> None:
     rng = np.random.default_rng(0)
     mom_rest = AtRest().sample_momenta_4d(2, rng)
@@ -621,6 +624,7 @@ def test_single_electron_thomson_energy_conservation(jax_config) -> None:
     assert float(u_rel_prop[0]) == pytest.approx(u_rel_theory, rel=1e-2)
 
 
+@pytest.mark.slow
 def test_flying_mirror_multi_electron_energy_and_analysis(
     jax_config, tmp_path: Path
 ) -> None:
@@ -791,6 +795,7 @@ def test_flying_mirror_multi_electron_energy_and_analysis(
     assert "Thin-sheet theory" in report
 
 
+@pytest.mark.slow
 def test_paraxial_cdf_hankel_cone_and_placement(jax_config) -> None:
     u = LaserUnits.ti_sapphire()
     w_0 = 5.0 * u.lambda_0

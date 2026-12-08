@@ -142,8 +142,6 @@ def plot_run(
         resolved_style = _resolve_style(style)
         if formats is not None:
             resolved_style = replace(resolved_style, formats=tuple(formats))
-        elif style is None:
-            resolved_style = replace(resolved_style, formats=("png",))
         return plot_effective_intensity_run(
             run_dir, output_dir=output_dir, style=resolved_style
         )
@@ -155,8 +153,6 @@ def plot_run(
     resolved_style = _resolve_style(style)
     if formats is not None:
         resolved_style = replace(resolved_style, formats=tuple(formats))
-    elif style is None:
-        resolved_style = replace(resolved_style, formats=("png",))
     fmts = resolved_style.formats
 
     raw = store.load_config()

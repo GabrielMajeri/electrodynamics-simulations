@@ -84,6 +84,8 @@ def _load_script_module(script_name: str):
 
 
 def test_plot_style_and_detector_toggles() -> None:
+    assert PlotStyle().formats == ("pdf",)
+    assert build_plot_style().formats == ("pdf",)
     assert parse_plot_formats(" .PNG , PDF ") == ("png", "pdf")
     with pytest.raises(ValueError):
         parse_plot_formats(" , ")
@@ -479,6 +481,7 @@ def test_all_presets_and_overrides() -> None:
         apply_overrides(fm_cfg, ["target.nonexistent_field=1"])
 
 
+@pytest.mark.slow
 def test_edsim_cli_end_to_end(jax_config, tmp_path: Path) -> None:
     runner = CliRunner()
     config_file = REPO_ROOT / "configs" / "flying_mirror_chen2022.py"
@@ -531,8 +534,6 @@ def test_edsim_cli_end_to_end(jax_config, tmp_path: Path) -> None:
             str(replot_dir),
             "--style",
             "paper",
-            "--formats",
-            "pdf",
         ],
     )
     assert plot_res.exit_code == 0, plot_res.output
@@ -544,6 +545,7 @@ def test_edsim_cli_end_to_end(jax_config, tmp_path: Path) -> None:
     assert callable(plot_run)
 
 
+@pytest.mark.slow
 def test_standalone_scripts_cli_smoke(tmp_path: Path) -> None:
     runner = CliRunner()
 

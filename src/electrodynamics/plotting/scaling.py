@@ -244,6 +244,7 @@ def plot_detector_placement_nomogram(
             vmin=max(float(np.min(dist_arr)), 1e-12),
             vmax=max(float(np.max(dist_arr)), 1e-11),
         ),
+        rasterized=True,
     )
     _maybe_colorbar(fig, mesh1, resolved_style, ax=ax1, label="$R_{\\det}$ [m]")
     if np.all(g_arr > 0.0):
@@ -269,6 +270,7 @@ def plot_detector_placement_nomogram(
             vmin=max(float(np.min(ap_arr)), 1e-12),
             vmax=max(float(np.max(ap_arr)), 1e-11),
         ),
+        rasterized=True,
     )
     _maybe_colorbar(fig, mesh2, resolved_style, ax=ax2, label="$R_{\\mathrm{ap}}$ [mm]")
     if np.all(g_arr > 0.0):

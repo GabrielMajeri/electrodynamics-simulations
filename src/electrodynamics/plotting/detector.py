@@ -98,7 +98,14 @@ def _plot_polar_panel(
     vmax: float | None = None,
 ):
     mesh = ax.pcolormesh(
-        X_edge, Y_edge, values, shading="flat", cmap=cmap, vmin=vmin, vmax=vmax
+        X_edge,
+        Y_edge,
+        values,
+        shading="flat",
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        rasterized=True,
     )
     ax.add_patch(
         Circle(
@@ -160,7 +167,13 @@ def plot_detector_scalar_panel(
     ys = detector_positions[0, :, 1] / scale
     extent = (float(xs[0]), float(xs[-1]), float(ys[0]), float(ys[-1]))
     image = ax.imshow(
-        values_2d.T, origin="lower", extent=extent, cmap=cmap, vmin=vmin, vmax=vmax
+        values_2d.T,
+        origin="lower",
+        extent=extent,
+        cmap=cmap,
+        vmin=vmin,
+        vmax=vmax,
+        rasterized=True,
     )
     ax.set_aspect("equal")
     return image
@@ -545,10 +558,18 @@ def plot_detector_field_map(
         if symmetric_limits:
             vmax = max(float(np.max(np.abs(data))), 1e-15)
             image = ax.imshow(
-                data, cmap=cmap, origin="lower", extent=extent, vmin=-vmax, vmax=vmax
+                data,
+                cmap=cmap,
+                origin="lower",
+                extent=extent,
+                vmin=-vmax,
+                vmax=vmax,
+                rasterized=True,
             )
         else:
-            image = ax.imshow(data, cmap=cmap, origin="lower", extent=extent)
+            image = ax.imshow(
+                data, cmap=cmap, origin="lower", extent=extent, rasterized=True
+            )
 
     _apply_axis_chrome(
         ax,
