@@ -2,6 +2,7 @@ from math import degrees
 from pathlib import Path
 from typing import Annotated, Literal
 
+import matplotlib.pyplot as plt
 import numpy as np
 import typer
 from rich import print
@@ -12,6 +13,13 @@ from electrodynamics.analysis.angular_momentum import (
     compute_extended_oam_summary,
     compute_oam_per_photon,
     integrate_detector_oam_spectral_density,
+)
+from electrodynamics.analysis.lg_modes import (
+    FitMethod,
+    PhaseReference,
+    analyze_run_lg_modes,
+    compare_runs_multiplane_lg_modes,
+    format_lg_analysis_report,
 )
 from electrodynamics.analysis.regime import format_regime_warnings
 from electrodynamics.cli.overrides import apply_overrides, load_config_module
@@ -28,10 +36,12 @@ from electrodynamics.io.run_store import RunStore
 from electrodynamics.io.serialization import from_json_compatible
 from electrodynamics.jax_runtime import initialize_jax
 from electrodynamics.plotting.auto import plot_run
+from electrodynamics.plotting.lg_modes import plot_lg_multiplane_invariance
 from electrodynamics.plotting.style import (
     PlotStyle,
     build_plot_style,
     parse_plot_formats,
+    save_figure,
 )
 
 app = typer.Typer(
@@ -175,7 +185,8 @@ def run(
     formats: Annotated[
         str,
         typer.Option(
-            "--formats", help="Comma-separated plot output formats (e.g. 'pdf' or 'png,pdf')."
+            "--formats",
+            help="Comma-separated plot output formats (e.g. 'pdf' or 'png,pdf').",
         ),
     ] = "pdf",
     style: Annotated[
@@ -189,6 +200,20 @@ def run(
             help="Generate non-collinear OAM tilt diagnostics and STOV plots.",
         ),
     ] = False,
+    lg_modes: Annotated[
+        bool,
+        typer.Option(
+            "--lg-modes/--no-lg-modes",
+            help="Run circular Laguerre-Gauss mode decomposition and generate LG plots.",
+        ),
+    ] = False,
+    lg_spherical_correction: Annotated[
+        bool,
+        typer.Option(
+            "--lg-spherical-correction/--no-lg-spherical-correction",
+            help="Subtract the origin-centered spherical wave carrier before LG mode decomposition (default on).",
+        ),
+    ] = True,
 ) -> None:
     """Runs a simulation from a Python config file and saves observables, summaries, and plots."""
     cfg = load_config_module(config_path)
@@ -213,6 +238,15 @@ def run(
         f"[bold green]Simulation completed in {result.wall_time_seconds:.2f}s -> {run_path}[/bold green]"
     )
 
+    lg_phase_ref: PhaseReference = (
+        "spherical-subtracted" if lg_spherical_correction else "planar"
+    )
+    if no_plots and lg_modes and result.run_store.has_observable("detector_2d"):
+        lg_report = analyze_run_lg_modes(
+            result.run_store, phase_reference=lg_phase_ref, save=True
+        )
+        print(format_lg_analysis_report(lg_report))
+
     if not no_plots:
         plot_style = _style_from_preset(style, formats)
         stems = plot_run(
@@ -220,6 +254,8 @@ def run(
             style=plot_style,
             formats=plot_style.formats,
             extended_oam=extended_oam,
+            lg_modes=lg_modes,
+            lg_phase_reference=lg_phase_ref,
         )
         print(
             f"[bold green]Generated {len(stems)} plot(s) in {result.run_store.plots_dir}[/bold green]"
@@ -244,7 +280,8 @@ def plot(
     formats: Annotated[
         str,
         typer.Option(
-            "--formats", help="Comma-separated output formats (e.g. 'pdf' or 'png,pdf')."
+            "--formats",
+            help="Comma-separated output formats (e.g. 'pdf' or 'png,pdf').",
         ),
     ] = "pdf",
     style: Annotated[
@@ -258,6 +295,20 @@ def plot(
             help="Also generate non-collinear OAM tilt diagnostics and STOV plots.",
         ),
     ] = False,
+    lg_modes: Annotated[
+        bool,
+        typer.Option(
+            "--lg-modes/--no-lg-modes",
+            help="Also generate Laguerre-Gauss modal spectrum and field reconstruction plots.",
+        ),
+    ] = False,
+    lg_spherical_correction: Annotated[
+        bool,
+        typer.Option(
+            "--lg-spherical-correction/--no-lg-spherical-correction",
+            help="Subtract the origin-centered spherical wave carrier before LG mode decomposition (default on).",
+        ),
+    ] = True,
     force: Annotated[
         bool,
         typer.Option(
@@ -267,12 +318,17 @@ def plot(
 ) -> None:
     """Generates figures from a saved simulation run directory."""
     plot_style = _style_from_preset(style, formats)
+    lg_phase_ref: PhaseReference = (
+        "spherical-subtracted" if lg_spherical_correction else "planar"
+    )
     stems = plot_run(
         run_dir,
         output_dir=output_dir,
         style=plot_style,
         formats=plot_style.formats,
         extended_oam=extended_oam,
+        lg_modes=lg_modes,
+        lg_phase_reference=lg_phase_ref,
         force=force,
     )
     dest = (run_dir / "plots") if output_dir is None else output_dir
@@ -291,6 +347,65 @@ def analyze(
             help="Compute non-collinear OAM decomposition summary and save summaries/extended_oam.json.",
         ),
     ] = False,
+    lg_modes: Annotated[
+        bool,
+        typer.Option(
+            "--lg-modes/--no-lg-modes",
+            help="Decompose scattered detector field into circular LG modes and save summaries/lg_decomposition.json.",
+        ),
+    ] = False,
+    lg_p_max: Annotated[
+        int,
+        typer.Option("--lg-p-max", help="Maximum radial index p for LG decomposition."),
+    ] = 8,
+    lg_l_max: Annotated[
+        int,
+        typer.Option(
+            "--lg-l-max", help="Maximum |l| azimuthal index for LG decomposition."
+        ),
+    ] = 6,
+    lg_fit_method: Annotated[
+        FitMethod,
+        typer.Option(
+            "--lg-fit-method",
+            help="Basis parameter estimator: 'optimize', 'moments', or 'analytical'.",
+        ),
+    ] = "optimize",
+    lg_fit_center: Annotated[
+        bool,
+        typer.Option(
+            "--lg-fit-center/--no-lg-fit-center",
+            help="Fit beam transverse centroid (x0, y0) alongside waist and curvature.",
+        ),
+    ] = False,
+    lg_least_squares: Annotated[
+        bool,
+        typer.Option(
+            "--lg-least-squares/--no-lg-least-squares",
+            help="Use SVD least-squares solver instead of direct orthonormal projection (for clipped apertures).",
+        ),
+    ] = False,
+    lg_spherical_correction: Annotated[
+        bool,
+        typer.Option(
+            "--lg-spherical-correction/--no-lg-spherical-correction",
+            help="Subtract the origin-centered spherical wave carrier before LG mode decomposition (default on).",
+        ),
+    ] = True,
+    lg_phase_ref: Annotated[
+        PhaseReference | None,
+        typer.Option(
+            "--lg-phase-ref",
+            help="Explicit phase reference override: 'spherical-subtracted' or 'planar'.",
+        ),
+    ] = None,
+    compare_plane: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--compare-plane",
+            help="Additional saved run directory at another axial distance for multi-plane Gouy invariance checks.",
+        ),
+    ] = None,
 ) -> None:
     """Prints energy, OAM, and regime validity diagnostics from a saved RunStore."""
     store = RunStore.open(run_dir)
@@ -353,3 +468,49 @@ def analyze(
             f"phi_tilt={summary['pulse_front_tilt_angle_deg']:.2f} deg, "
             f"J_perp/|J_par|={summary['transverse_to_longitudinal_ratio']:.4f}"
         )
+
+    if lg_modes or compare_plane:
+        proj_method = "least-squares" if lg_least_squares else "projection"
+        resolved_phase_ref: PhaseReference = (
+            lg_phase_ref
+            if lg_phase_ref is not None
+            else ("spherical-subtracted" if lg_spherical_correction else "planar")
+        )
+        if compare_plane:
+            reports, multiplane = compare_runs_multiplane_lg_modes(
+                [store, *compare_plane],
+                save_to=store,
+                save_individual=True,
+                p_max=lg_p_max,
+                l_max=lg_l_max,
+                fit_method=lg_fit_method,
+                fit_center=lg_fit_center,
+                projection_method=proj_method,
+                phase_reference=resolved_phase_ref,
+            )
+            print(format_lg_analysis_report(reports[0], multiplane=multiplane))
+            store.plots_dir.mkdir(parents=True, exist_ok=True)
+            fig = plt.figure(dpi=200)
+            plot_lg_multiplane_invariance(fig, multiplane)
+            multi_stem = store.plots_dir / "lg_multiplane_invariance"
+            save_figure(fig, multi_stem, formats=("pdf",))
+            print(
+                "[bold green]LG decomposition & multi-plane invariance saved to "
+                f"{store.summaries_dir / 'lg_multiplane.json'}[/bold green]"
+            )
+        else:
+            lg_report = analyze_run_lg_modes(
+                store,
+                p_max=lg_p_max,
+                l_max=lg_l_max,
+                fit_method=lg_fit_method,
+                fit_center=lg_fit_center,
+                projection_method=proj_method,
+                phase_reference=resolved_phase_ref,
+                save=True,
+            )
+            print(format_lg_analysis_report(lg_report))
+            print(
+                "[bold green]LG decomposition saved to "
+                f"{store.summaries_dir / 'lg_decomposition.json'}[/bold green]"
+            )

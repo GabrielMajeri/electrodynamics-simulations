@@ -13,6 +13,7 @@ from electrodynamics.analysis.angular_momentum import (
     compute_oam_tilt_angle_chen,
     compute_particle_angular_momentum_z,
 )
+from electrodynamics.analysis.lg_modes import PhaseReference, analyze_run_lg_modes
 from electrodynamics.constants import SPEED_OF_LIGHT, au_energy_to_ev
 from electrodynamics.detectors.geometries import DiskDetector, RectDetector
 from electrodynamics.detectors.placement import FixedPlacement
@@ -33,6 +34,10 @@ from electrodynamics.plotting.detector import (
 from electrodynamics.plotting.diagnostics import (
     plot_oam_noncollinearity_tilt_curves,
     plot_oam_noncollinearity_vector_diagram,
+)
+from electrodynamics.plotting.lg_modes import (
+    plot_lg_field_reconstruction,
+    plot_lg_modal_spectrum,
 )
 from electrodynamics.plotting.particles import (
     plot_angular_momentum_distribution,
@@ -131,6 +136,8 @@ def plot_run(
     style: PlotStyle | None = None,
     formats: Sequence[str] | None = None,
     extended_oam: bool = False,
+    lg_modes: bool = False,
+    lg_phase_reference: PhaseReference = "spherical-subtracted",
     force: bool = False,
 ) -> list[Path]:
     """Generates figures automatically by inspecting a ``RunStore``'s saved config
@@ -451,6 +458,46 @@ def plot_run(
                 _maybe_save(fig, stov_stem, fmts, generated)
             else:
                 generated.append(stov_stem)
+
+        if lg_modes:
+            spec_stem = out_dir / "lg_modal_spectrum"
+            rec_stem = out_dir / "lg_field_reconstruction"
+            if (
+                force
+                or not _all_formats_exist(spec_stem, fmts)
+                or not _all_formats_exist(rec_stem, fmts)
+            ):
+                lg_report = analyze_run_lg_modes(
+                    store, phase_reference=lg_phase_reference, save=True
+                )
+                if force or not _all_formats_exist(spec_stem, fmts):
+                    fig = plt.figure(dpi=200)
+                    plot_lg_modal_spectrum(
+                        fig,
+                        lg_report.decomposition,
+                        target_mode=(lg_report.target_p, lg_report.target_l),
+                        style=resolved_style,
+                    )
+                    _maybe_save(fig, spec_stem, fmts, generated)
+                else:
+                    generated.append(spec_stem)
+
+                if force or not _all_formats_exist(rec_stem, fmts):
+                    fig = plt.figure(dpi=200)
+                    plot_lg_field_reconstruction(
+                        fig,
+                        local_coords_2d,
+                        det_E,
+                        lg_report.decomposition,
+                        laser_wavelength=wavelength,
+                        detector_parameters=det_geom,
+                        style=resolved_style,
+                    )
+                    _maybe_save(fig, rec_stem, fmts, generated)
+                else:
+                    generated.append(rec_stem)
+            else:
+                generated.extend([spec_stem, rec_stem])
 
     # 4. Point spectrum
     if store.has_observable("spectrum"):

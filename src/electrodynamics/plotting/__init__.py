@@ -15,6 +15,11 @@ from electrodynamics.plotting.diagnostics import (
     plot_oam_noncollinearity_tilt_curves,
     plot_oam_noncollinearity_vector_diagram,
 )
+from electrodynamics.plotting.lg_modes import (
+    plot_lg_field_reconstruction,
+    plot_lg_modal_spectrum,
+    plot_lg_multiplane_invariance,
+)
 from electrodynamics.plotting.particles import (
     SnapshotLike,
     plot_angular_momentum_distribution,
@@ -100,6 +105,9 @@ __all__ = [
     "plot_final_momentum_distribution",
     "plot_incoming_laser_profile",
     "plot_laser_pulse_envelope",
+    "plot_lg_field_reconstruction",
+    "plot_lg_modal_spectrum",
+    "plot_lg_multiplane_invariance",
     "plot_microbunching_spatial_distribution",
     "plot_oam_noncollinearity_tilt_curves",
     "plot_oam_noncollinearity_vector_diagram",
